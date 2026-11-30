@@ -2,7 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import Tesseract from 'tesseract.js';
 import {
   Zap, Plus, Camera, Image as ImageIcon, Trash2, Settings, Crown, Clock,
-  Sun, Moon, Check, X, ShieldCheck, FileText, HelpCircle, ArrowLeftRight, Crop
+  Sun, Moon, Check, X, ShieldCheck, FileText, HelpCircle, ArrowLeftRight,
+  Crop, RotateCw, ZoomIn
 } from 'lucide-react';
 
 interface Appliance {
@@ -18,22 +19,18 @@ type ActivePeriod = 'peak' | 'offpeak' | 'single';
 type CropBox = { x: number; y: number; w: number; h: number };
 type DragMode = null | 'move' | 'nw' | 'ne' | 'sw' | 'se';
 
-interface CandidateRate {
-  value: number;
-  hint: 'peak' | 'offpeak' | 'unknown';
-  rawSnippet: string;
-}
-
 const DEFAULT_APPLIANCES: Appliance[] = [
   { id: '1', name: '2kW Fan Heater', wattage: 2000, hours: 2, minutes: 30 },
   { id: '2', name: 'Dehumidifier', wattage: 280, hours: 6, minutes: 0 },
 ];
 
-const PEAK_KEYWORDS = ['peak', 'day', 'day unit', 'high', 'on-peak', 'on peak', 'evening'];
-const OFFPEAK_KEYWORDS = ['off-peak', 'off peak', 'night', 'night unit', 'low', 'saving', 'economy', 'overnight'];
-const IGNORE_LINE_KEYWORDS = [
-  'standing', '/day', 'per day', 'mpan', 'meter id', 'account', 'sort code',
-  'vat', 'total charges', 'fuel mix', 'co2', 'radioactive', 'estimated', 'read'
+const WATTAGE_PRESETS = [
+  { label: 'Laptop (65W)', watts: 65 },
+  { label: 'Brick (130W)', watts: 130 },
+  { label: 'Dehumidifier (280W)', watts: 280 },
+  { label: 'Air Fryer (1500W)', watts: 1500 },
+  { label: 'Heater (2000W)', watts: 2000 },
+  { label: 'Kettle (2400W)', watts: 2400 },
 ];
 
 export default function App() {
@@ -83,19 +80,19 @@ export default function App() {
   const [newName, setNewName] = useState('');
   const [newWattage, setNewWattage] = useState('');
 
-  // Tariff Modal Draft State
+  // Tariff Modal Draft State (Manual Only)
   const [draftStructure, setDraftStructure] = useState<TariffStructure>(tariffStructure);
   const [draftPeak, setDraftPeak] = useState(peakRate.toString());
   const [draftOffPeak, setDraftOffPeak] = useState(offPeakRate.toString());
   const [draftSingle, setDraftSingle] = useState(singleRate.toString());
   const [draftPeriod, setDraftPeriod] = useState<ActivePeriod>(activePeriod);
-  const [detectedRates, setDetectedRates] = useState<CandidateRate[]>([]);
 
-  // Draggable Cropper Modal State
-  const [ocrTarget, setOcrTarget] = useState<'tariff' | 'wattage' | null>(null);
+  // Appliance Wattage Label Scanner State (Zoom + Rotate + Draggable Box)
   const [cropImageSrc, setCropImageSrc] = useState<string | null>(null);
-  const [cropBox, setCropBox] = useState<CropBox>({ x: 12, y: 25, w: 76, h: 36 });
+  const [cropBox, setCropBox] = useState<CropBox>({ x: 18, y: 28, w: 64, h: 32 });
   const [dragMode, setDragMode] = useState<DragMode>(null);
+  const [rotation, setRotation] = useState<number>(0);
+  const [zoom, setZoom] = useState<number>(1);
   const [isScanning, setIsScanning] = useState(false);
   const [scanStatus, setScanStatus] = useState<string>('');
   const [ocrFeedback, setOcrFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
@@ -204,8 +201,6 @@ export default function App() {
     setDraftOffPeak(offPeakRate.toString());
     setDraftSingle(singleRate.toString());
     setDraftPeriod(tariffStructure === 'single' ? 'single' : activePeriod === 'single' ? 'peak' : activePeriod);
-    setDetectedRates([]);
-    setOcrFeedback(null);
     setShowTariffModal(true);
   };
 
@@ -221,7 +216,7 @@ export default function App() {
     setShowTariffModal(false);
   };
 
-  // Start dragging the box or any corner on touch/mouse
+  // Drag & resize selection box
   const handlePointerDown = (e: React.PointerEvent, mode: Exclude<DragMode, null>) => {
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -241,7 +236,7 @@ export default function App() {
     const dx = ((e.clientX - dragOriginRef.current.clientX) / rect.width) * 100;
     const dy = ((e.clientY - dragOriginRef.current.clientY) / rect.height) * 100;
     const start = dragOriginRef.current.box;
-    const minDim = 12;
+    const minDim = 10;
 
     if (dragMode === 'move') {
       const x = Math.max(0, Math.min(100 - start.w, start.x + dx));
@@ -277,30 +272,47 @@ export default function App() {
     dragOriginRef.current = null;
   };
 
-  // Crop the actual displayed image region using object-contain bounds so the box matches what you see
-  const buildCroppedCanvas = (src: string, box: CropBox): Promise<HTMLCanvasElement> =>
+  // Build rotated, zoomed, cropped, high-contrast canvas for tiny wattage stickers
+  const buildLabelCanvas = (
+    src: string,
+    box: CropBox,
+    deg: number,
+    zoomLevel: number
+  ): Promise<HTMLCanvasElement> =>
     new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => {
-        const container = stageRef.current;
-        const cw = container?.clientWidth || img.naturalWidth;
-        const ch = container?.clientHeight || img.naturalHeight;
+        // 1. Rotate source image onto an upright canvas
+        const rotCanvas = document.createElement('canvas');
+        const sideways = deg === 90 || deg === 270;
+        rotCanvas.width = sideways ? img.naturalHeight : img.naturalWidth;
+        rotCanvas.height = sideways ? img.naturalWidth : img.naturalHeight;
+        const rCtx = rotCanvas.getContext('2d');
+        if (!rCtx) return reject(new Error('Canvas unsupported'));
+        rCtx.translate(rotCanvas.width / 2, rotCanvas.height / 2);
+        rCtx.rotate((deg * Math.PI) / 180);
+        rCtx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
 
-        const imgAspect = img.naturalWidth / Math.max(1, img.naturalHeight);
+        // 2. Map stage coordinates (including object-contain + center zoom) to rotated image pixels
+        const container = stageRef.current;
+        const cw = container?.clientWidth || rotCanvas.width;
+        const ch = container?.clientHeight || rotCanvas.height;
+
+        const imgAspect = rotCanvas.width / Math.max(1, rotCanvas.height);
         const boxAspect = cw / Math.max(1, ch);
 
-        let drawW = cw;
-        let drawH = ch;
-        let offsetX = 0;
-        let offsetY = 0;
-
+        let baseW = cw;
+        let baseH = ch;
         if (imgAspect > boxAspect) {
-          drawH = cw / imgAspect;
-          offsetY = (ch - drawH) / 2;
+          baseH = cw / imgAspect;
         } else {
-          drawW = ch * imgAspect;
-          offsetX = (cw - drawW) / 2;
+          baseW = ch * imgAspect;
         }
+
+        const drawW = baseW * zoomLevel;
+        const drawH = baseH * zoomLevel;
+        const offsetX = (cw - drawW) / 2;
+        const offsetY = (ch - drawH) / 2;
 
         const selLeft = (box.x / 100) * cw;
         const selTop = (box.y / 100) * ch;
@@ -312,117 +324,26 @@ export default function App() {
         const clampedRight = Math.max(offsetX, Math.min(offsetX + drawW, selRight));
         const clampedBottom = Math.max(offsetY, Math.min(offsetY + drawH, selBottom));
 
-        const sx = ((clampedLeft - offsetX) / Math.max(1, drawW)) * img.naturalWidth;
-        const sy = ((clampedTop - offsetY) / Math.max(1, drawH)) * img.naturalHeight;
-        const sw = Math.max(24, ((clampedRight - clampedLeft) / Math.max(1, drawW)) * img.naturalWidth);
-        const sh = Math.max(24, ((clampedBottom - clampedTop) / Math.max(1, drawH)) * img.naturalHeight);
+        const sx = ((clampedLeft - offsetX) / Math.max(1, drawW)) * rotCanvas.width;
+        const sy = ((clampedTop - offsetY) / Math.max(1, drawH)) * rotCanvas.height;
+        const sw = Math.max(20, ((clampedRight - clampedLeft) / Math.max(1, drawW)) * rotCanvas.width);
+        const sh = Math.max(20, ((clampedBottom - clampedTop) / Math.max(1, drawH)) * rotCanvas.height);
 
-        const targetWidth = Math.max(sw, 1800);
-        const scale = Math.min(3, targetWidth / Math.max(1, sw));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(sw * scale);
-        canvas.height = Math.round(sh * scale);
+        // 3. Upscale small label crop to ~1600px wide with contrast boost for crisp OCR
+        const scale = Math.min(4, Math.max(1.5, 1600 / Math.max(1, sw)));
+        const outCanvas = document.createElement('canvas');
+        outCanvas.width = Math.round(sw * scale);
+        outCanvas.height = Math.round(sh * scale);
 
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return reject(new Error('Canvas unsupported'));
-        ctx.filter = 'contrast(1.3) brightness(1.05)';
-        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-        resolve(canvas);
+        const oCtx = outCanvas.getContext('2d');
+        if (!oCtx) return reject(new Error('Canvas unsupported'));
+        oCtx.filter = 'contrast(1.35) brightness(1.05)';
+        oCtx.drawImage(rotCanvas, sx, sy, sw, sh, 0, 0, outCanvas.width, outCanvas.height);
+        resolve(outCanvas);
       };
       img.onerror = () => reject(new Error('Image load error'));
       img.src = src;
     });
-
-  const parseTariffFromOcr = (fullText: string) => {
-    const lines = fullText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-    const candidates: CandidateRate[] = [];
-
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const lower = line.toLowerCase();
-
-      if (IGNORE_LINE_KEYWORDS.some(kw => lower.includes(kw))) continue;
-      if (lower.includes('electricity charges') || lower.includes('gas charges') || lower.includes('subtotal')) continue;
-
-      const nearbyText = `${lines[i - 1] || ''} ${line} ${lines[i + 1] || ''}`.toLowerCase();
-      const withoutCurrency = line.replace(/[£€$]\s*\d+(?:\.\d+)?/g, ' ');
-
-      const explicitMatches = [
-        ...withoutCurrency.matchAll(/\b(\d{1,2}\.\d{1,4})\s*(?:p\b|pence|c\b|cents|\/kwh|kwh)?/gi),
-      ];
-
-      for (const m of explicitMatches) {
-        const val = parseFloat(m[1]);
-        if (isNaN(val) || val < 1.5 || val > 95) continue;
-
-        let hint: 'peak' | 'offpeak' | 'unknown' = 'unknown';
-        if (OFFPEAK_KEYWORDS.some(kw => nearbyText.includes(kw))) {
-          hint = 'offpeak';
-        } else if (PEAK_KEYWORDS.some(kw => nearbyText.includes(kw))) {
-          hint = 'peak';
-        }
-
-        if (!candidates.some(c => Math.abs(c.value - val) < 0.001 && c.hint === hint)) {
-          candidates.push({
-            value: val,
-            hint,
-            rawSnippet: line.slice(0, 36),
-          });
-        }
-      }
-    }
-
-    setDetectedRates(candidates);
-    const uniqueValues = [...new Set(candidates.map(c => c.value))];
-
-    if (uniqueValues.length === 0) {
-      setOcrFeedback({
-        type: 'err',
-        msg: 'No number detected inside the box—drag closer to the digits or type manually.',
-      });
-      return false;
-    }
-
-    if (uniqueValues.length === 1) {
-      const onlyVal = uniqueValues[0];
-      if (draftStructure === 'single') {
-        setDraftSingle(onlyVal.toString());
-      } else if (draftPeriod === 'offpeak') {
-        setDraftOffPeak(onlyVal.toString());
-      } else {
-        setDraftPeak(onlyVal.toString());
-      }
-      setOcrFeedback({
-        type: 'ok',
-        msg: `Detected ${onlyVal}p. Verify before saving.`,
-      });
-      return true;
-    }
-
-    const peakCandidate =
-      candidates.find(c => c.hint === 'peak') ||
-      [...candidates].sort((a, b) => b.value - a.value)[0];
-
-    const offPeakCandidate =
-      candidates.find(c => c.hint === 'offpeak' && c.value !== peakCandidate.value) ||
-      [...candidates]
-        .filter(c => c.value !== peakCandidate.value)
-        .sort((a, b) => a.value - b.value)[0];
-
-    const highVal = Math.max(peakCandidate.value, offPeakCandidate?.value ?? peakCandidate.value);
-    const lowVal = Math.min(peakCandidate.value, offPeakCandidate?.value ?? peakCandidate.value);
-
-    setDraftStructure('dual');
-    if (draftPeriod === 'single') setDraftPeriod('peak');
-    setDraftPeak(highVal.toString());
-    if (offPeakCandidate) setDraftOffPeak(lowVal.toString());
-
-    setOcrFeedback({
-      type: 'ok',
-      msg: `Found ${highVal}p and ${lowVal}p. Tap any chip below to assign.`,
-    });
-    return true;
-  };
 
   const parseWattageFromOcr = (fullText: string) => {
     const cleanText = fullText.replace(/(\d)\s*,\s*(\d)/g, '$1$2');
@@ -443,24 +364,23 @@ export default function App() {
       setNewWattage(best.toString());
       setOcrFeedback({
         type: 'ok',
-        msg: `Detected ${best}W. Double-check before saving.`,
+        msg: `Detected ${best}W. Double-check the sticker before saving.`,
       });
       return true;
     }
 
     setOcrFeedback({
       type: 'err',
-      msg: 'Could not read wattage inside box—drag closer to the numbers or type manually.',
+      msg: 'Could not read W / kW clearly—zoom in closer to the wattage or pick a preset below.',
     });
     return false;
   };
 
-  const triggerScanSource = (target: 'tariff' | 'wattage', source: 'camera' | 'gallery') => {
+  const triggerWattageScan = (source: 'camera' | 'gallery') => {
     if (!isPremium) {
       setShowPaywall(true);
       return;
     }
-    setOcrTarget(target);
     setOcrFeedback(null);
     if (source === 'camera') {
       cameraInputRef.current?.click();
@@ -472,45 +392,43 @@ export default function App() {
   const handleFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || !ocrTarget) return;
+    if (!file) return;
 
     const reader = new FileReader();
     reader.onload = () => {
       setCropImageSrc(reader.result as string);
-      setCropBox({ x: 12, y: 25, w: 76, h: 36 });
+      setCropBox({ x: 18, y: 28, w: 64, h: 32 });
+      setRotation(0);
+      setZoom(1);
       setOcrFeedback(null);
     };
     reader.readAsDataURL(file);
   };
 
-  const runDraggableCropScan = async () => {
-    if (!cropImageSrc || !ocrTarget) return;
+  const runWattageCropScan = async () => {
+    if (!cropImageSrc) return;
 
     setIsScanning(true);
-    setScanStatus('Cropping selected area locally...');
+    setScanStatus('Enhancing label area locally...');
 
     try {
-      const canvas = await buildCroppedCanvas(cropImageSrc, cropBox);
+      const canvas = await buildLabelCanvas(cropImageSrc, cropBox, rotation, zoom);
       const result = await Tesseract.recognize(canvas, 'eng', {
         logger: m => {
           if (m.status === 'recognizing text') {
-            setScanStatus(`Scanning locally (${Math.round(m.progress * 100)}%)...`);
+            setScanStatus(`Reading label (${Math.round(m.progress * 100)}%)...`);
           }
         },
       });
 
-      const matched =
-        ocrTarget === 'tariff'
-          ? parseTariffFromOcr(result.data.text)
-          : parseWattageFromOcr(result.data.text);
-
+      const matched = parseWattageFromOcr(result.data.text);
       if (matched) {
         setCropImageSrc(null);
       }
     } catch {
       setOcrFeedback({
         type: 'err',
-        msg: 'Local scan failed. Please enter the value manually.',
+        msg: 'Local scan failed. Please enter the wattage manually.',
       });
     } finally {
       setIsScanning(false);
@@ -521,7 +439,7 @@ export default function App() {
   const handlePurchasePremium = () => {
     setIsPremium(true);
     setShowPaywall(false);
-    alert('Premium Unlocked! Unlimited appliances, OCR scanning, and Tariff Switch Comparison are active.');
+    alert('Premium Unlocked! Unlimited appliances, Label OCR Scanner, and Tariff Switch Comparison are active.');
   };
 
   const handleWipeAllData = () => {
@@ -619,7 +537,7 @@ export default function App() {
                   onClick={openTariffModal}
                   className="rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-600"
                 >
-                  Edit / Scan Rate
+                  Edit Tariff
                 </button>
               </div>
 
@@ -1054,82 +972,14 @@ export default function App() {
         </div>
       </nav>
 
-      {/* MODAL: Edit Dual-Rate or Single-Rate Tariff + Detected Chips */}
+      {/* MODAL: Manual Tariff Editor (Streamlined Dual-Rate or Single-Rate) */}
       {showTariffModal && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4">
-          <div className={`max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-2xl border p-5 space-y-4 ${cardBg}`}>
+          <div className={`w-full max-w-sm rounded-2xl border p-5 space-y-4 ${cardBg}`}>
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold">Electricity Tariff ({subUnit})</h3>
               <button onClick={() => setShowTariffModal(false)}><X className="h-5 w-5 text-slate-400" /></button>
             </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={isScanning}
-                onClick={() => triggerScanSource('tariff', 'camera')}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 py-2.5 text-xs font-bold text-emerald-500 disabled:opacity-50"
-              >
-                <Camera className="h-4 w-4" /> Take Photo
-                {!isPremium && <Crown className="h-3 w-3 text-amber-500" />}
-              </button>
-              <button
-                type="button"
-                disabled={isScanning}
-                onClick={() => triggerScanSource('tariff', 'gallery')}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-sky-500/15 border border-sky-500/30 py-2.5 text-xs font-bold text-sky-400 disabled:opacity-50"
-              >
-                <ImageIcon className="h-4 w-4" /> Pick Image
-                {!isPremium && <Crown className="h-3 w-3 text-amber-500" />}
-              </button>
-            </div>
-
-            {ocrFeedback && (
-              <p className={`text-xs ${ocrFeedback.type === 'ok' ? 'text-emerald-400' : 'text-rose-400'}`}>
-                {ocrFeedback.msg}
-              </p>
-            )}
-
-            {detectedRates.length > 0 && (
-              <div className="rounded-xl border border-slate-500/20 p-2.5 space-y-2">
-                <span className="block text-[11px] font-semibold text-slate-400">
-                  Detected candidates (tap to set):
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {detectedRates.map((item, idx) => (
-                    <div key={idx} className="flex items-center gap-1 rounded-lg bg-slate-500/10 px-2 py-1 text-[11px]">
-                      <span className="font-extrabold">{item.value}p</span>
-                      {draftStructure === 'dual' ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => setDraftPeak(item.value.toString())}
-                            className="rounded bg-amber-500/20 px-1.5 py-0.5 font-bold text-amber-400"
-                          >
-                            Peak
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDraftOffPeak(item.value.toString())}
-                            className="rounded bg-sky-500/20 px-1.5 py-0.5 font-bold text-sky-400"
-                          >
-                            Off-Peak
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setDraftSingle(item.value.toString())}
-                          className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-bold text-emerald-400"
-                        >
-                          Single
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
 
             <div>
               <span className="text-xs text-slate-400">Tariff Type:</span>
@@ -1230,34 +1080,39 @@ export default function App() {
         </div>
       )}
 
-      {/* MODAL: Add Appliance */}
+      {/* MODAL: Add Appliance (Label Scanner + Common Wattage Presets) */}
       {showAddModal && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4">
-          <form onSubmit={handleSaveAppliance} className={`w-full max-w-sm rounded-2xl border p-5 space-y-4 ${cardBg}`}>
+          <form onSubmit={handleSaveAppliance} className={`max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-2xl border p-5 space-y-4 ${cardBg}`}>
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold">Add Electronic Device</h3>
               <button type="button" onClick={() => setShowAddModal(false)}><X className="h-5 w-5 text-slate-400" /></button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={isScanning}
-                onClick={() => triggerScanSource('wattage', 'camera')}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 py-2.5 text-xs font-bold text-emerald-500 disabled:opacity-50"
-              >
-                <Camera className="h-4 w-4" /> Take Photo
-                {!isPremium && <Crown className="h-3 w-3 text-amber-500" />}
-              </button>
-              <button
-                type="button"
-                disabled={isScanning}
-                onClick={() => triggerScanSource('wattage', 'gallery')}
-                className="flex items-center justify-center gap-1.5 rounded-xl bg-sky-500/15 border border-sky-500/30 py-2.5 text-xs font-bold text-sky-400 disabled:opacity-50"
-              >
-                <ImageIcon className="h-4 w-4" /> Pick Image
-                {!isPremium && <Crown className="h-3 w-3 text-amber-500" />}
-              </button>
+            <div className="space-y-1.5">
+              <span className="block text-[11px] font-semibold text-slate-400">
+                Scan Appliance Rating Sticker (W / kW):
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={isScanning}
+                  onClick={() => triggerWattageScan('camera')}
+                  className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 py-2.5 text-xs font-bold text-emerald-500 disabled:opacity-50"
+                >
+                  <Camera className="h-4 w-4" /> Take Photo
+                  {!isPremium && <Crown className="h-3 w-3 text-amber-500" />}
+                </button>
+                <button
+                  type="button"
+                  disabled={isScanning}
+                  onClick={() => triggerWattageScan('gallery')}
+                  className="flex items-center justify-center gap-1.5 rounded-xl bg-sky-500/15 border border-sky-500/30 py-2.5 text-xs font-bold text-sky-400 disabled:opacity-50"
+                >
+                  <ImageIcon className="h-4 w-4" /> Pick Image
+                  {!isPremium && <Crown className="h-3 w-3 text-amber-500" />}
+                </button>
+              </div>
             </div>
 
             {ocrFeedback && (
@@ -1303,6 +1158,23 @@ export default function App() {
               />
             </div>
 
+            {/* Quick-Tap Common Wattage Presets */}
+            <div>
+              <span className="block text-[11px] text-slate-400 mb-1.5">Or tap a common wattage:</span>
+              <div className="flex flex-wrap gap-1.5">
+                {WATTAGE_PRESETS.map(p => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => setNewWattage(p.watts.toString())}
+                    className={`rounded-lg border px-2 py-1 text-[11px] font-semibold ${inputBg}`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <button type="submit" className="w-full rounded-xl bg-emerald-500 py-3 text-sm font-bold text-white">
               Save Device
             </button>
@@ -1310,14 +1182,13 @@ export default function App() {
         </div>
       )}
 
-      {/* MODAL: Touch-Friendly Draggable & Resizable Box */}
+      {/* MODAL: Zoom + Rotate + Draggable Box for Tiny Wattage Labels */}
       {cropImageSrc && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4">
           <div className={`w-full max-w-sm rounded-2xl border p-4 space-y-3 ${cardBg}`}>
             <div className="flex items-center justify-between">
               <h3 className="flex items-center gap-1.5 text-sm font-bold">
-                <Crop className="h-4 w-4 text-emerald-500" />
-                {ocrTarget === 'tariff' ? 'Drag Box Over Rate' : 'Drag Box Over Watts'}
+                <Crop className="h-4 w-4 text-emerald-500" /> Frame the W / kW Rating
               </h3>
               <button
                 type="button"
@@ -1326,6 +1197,33 @@ export default function App() {
               >
                 <X className="h-5 w-5 text-slate-400" />
               </button>
+            </div>
+
+            {/* Rotate & Zoom Controls for Tiny or Sideways Stickers */}
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <button
+                type="button"
+                disabled={isScanning}
+                onClick={() => setRotation(r => (r + 90) % 360)}
+                className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 font-semibold ${inputBg}`}
+              >
+                <RotateCw className="h-3.5 w-3.5 text-emerald-500" /> Rotate 90°
+              </button>
+
+              <div className="flex flex-1 items-center gap-2">
+                <ZoomIn className="h-4 w-4 shrink-0 text-slate-400" />
+                <input
+                  type="range"
+                  min={1}
+                  max={3}
+                  step={0.1}
+                  value={zoom}
+                  disabled={isScanning}
+                  onChange={e => setZoom(parseFloat(e.target.value))}
+                  className="w-full accent-emerald-500"
+                />
+                <span className="w-8 text-right text-[11px] font-bold">{zoom.toFixed(1)}x</span>
+              </div>
             </div>
 
             <div
@@ -1337,9 +1235,13 @@ export default function App() {
             >
               <img
                 src={cropImageSrc}
-                alt="Drag box over numbers"
+                alt="Appliance sticker preview"
                 draggable={false}
-                className="h-full w-full object-contain pointer-events-none"
+                style={{
+                  transform: `rotate(${rotation}deg) scale(${zoom})`,
+                  transformOrigin: 'center center',
+                }}
+                className="h-full w-full object-contain pointer-events-none transition-transform duration-75"
               />
 
               <div
@@ -1380,7 +1282,7 @@ export default function App() {
             </div>
 
             <p className="text-[11px] text-slate-400">
-              Touch inside the green box to move it, or drag any corner circle to resize. Processed locally on your device.
+              Rotate upright, zoom in on tiny labels, and drag the green box around just the W or kW number. Stays 100% on your device.
             </p>
 
             {isScanning && (
@@ -1395,10 +1297,10 @@ export default function App() {
             <button
               type="button"
               disabled={isScanning}
-              onClick={runDraggableCropScan}
+              onClick={runWattageCropScan}
               className="w-full rounded-xl bg-emerald-500 py-3 text-xs font-bold text-white disabled:opacity-50"
             >
-              {isScanning ? 'Scanning Selected Box...' : 'Scan Selected Box'}
+              {isScanning ? 'Scanning Label...' : 'Scan Selected Box'}
             </button>
           </div>
         </div>
@@ -1460,13 +1362,13 @@ export default function App() {
               <button onClick={() => setShowPaywall(false)}><X className="h-5 w-5 text-slate-400" /></button>
             </div>
 
-            <h3 className="text-xl font-extrabold">Scan Bills, Track Unlimited Devices & Compare Switches</h3>
+            <h3 className="text-xl font-extrabold">Scan Appliance Labels, Track Unlimited Devices & Compare Switches</h3>
             <p className="text-xs text-slate-400">
-              Free accounts include up to 3 manual devices. Upgrade once to unlock scanning, unlimited devices, and tariff switch comparisons.
+              Free accounts include up to 3 manual devices. Upgrade once to unlock sticker scanning, unlimited devices, and tariff switch comparisons.
             </p>
 
             <ul className="space-y-2 text-xs">
-              <li className="flex items-center gap-2"><Check className="h-4 w-4 text-emerald-500" /> Take Photo or Pick Image OCR Scanner</li>
+              <li className="flex items-center gap-2"><Check className="h-4 w-4 text-emerald-500" /> Take Photo or Pick Image Label Scanner</li>
               <li className="flex items-center gap-2"><Check className="h-4 w-4 text-emerald-500" /> Unlimited Saved Appliances</li>
               <li className="flex items-center gap-2"><Check className="h-4 w-4 text-emerald-500" /> Tariff Switch Cost Comparison per Device</li>
               <li className="flex items-center gap-2"><Check className="h-4 w-4 text-emerald-500" /> 100% Private On-Device Processing</li>
@@ -1494,7 +1396,7 @@ export default function App() {
             </div>
             {legalDoc === 'privacy' ? (
               <p className="text-slate-400">
-                This app operates strictly on-device. All appliance wattages, tariffs, switch comparisons, and settings are stored locally in your browser/device storage. When you use the Pro OCR scanner, optical text recognition runs locally on your own processor—no photos or personal bill details are ever uploaded to external servers. You may erase all stored data at any time via Settings.
+                This app operates strictly on-device. All appliance wattages, tariffs, switch comparisons, and settings are stored locally in your browser/device storage. When you use the Pro label scanner, optical text recognition runs locally on your own processor—no photos or personal data are ever uploaded to external servers. You may erase all stored data at any time via Settings.
               </p>
             ) : (
               <p className="text-slate-400">
