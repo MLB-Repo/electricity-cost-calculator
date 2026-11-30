@@ -1,11 +1,24 @@
 {
-  "name": "WattBudget - Energy Cost Calculator",
-  "short_name": "WattBudget",
+  "name": "Electricity Cost Calculator",
+  "short_name": "Cost Calc",
+  "description": "On-device electricity running cost calculator for home appliances and dual-rate tariffs.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#020617",
   "theme_color": "#10b981",
   "icons": [
-    { "src": "https://cdn-icons-png.flaticon.com/512/3103/3103446.png", "sizes": "512x512", "type": "image/png" }
+    {
+      "src": "/icon-192.jpg",
+      "sizes": "192x192",
+      "type": "image/jpg",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.jpg",
+      "sizes": "512x512",
+      "type": "image/jpg",
+      "purpose": "any maskable"
+    }
   ]
 }
