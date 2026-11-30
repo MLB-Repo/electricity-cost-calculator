@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import Tesseract from 'tesseract.js';
 import {
   Zap, Plus, Camera, Image as ImageIcon, Trash2, Settings, Crown, Clock,
-  Sun, Moon, Check, X, ShieldCheck, FileText, HelpCircle, ArrowLeftRight, ScanLine
+  Sun, Moon, Check, X, ShieldCheck, FileText, HelpCircle, ArrowLeftRight, Crop
 } from 'lucide-react';
 
 interface Appliance {
@@ -15,6 +15,8 @@ interface Appliance {
 
 type TariffStructure = 'dual' | 'single';
 type ActivePeriod = 'peak' | 'offpeak' | 'single';
+type CropBox = { x: number; y: number; w: number; h: number };
+type DragMode = null | 'move' | 'nw' | 'ne' | 'sw' | 'se';
 
 interface CandidateRate {
   value: number;
@@ -89,16 +91,19 @@ export default function App() {
   const [draftPeriod, setDraftPeriod] = useState<ActivePeriod>(activePeriod);
   const [detectedRates, setDetectedRates] = useState<CandidateRate[]>([]);
 
-  // Center-Frame Scanner Modal State
+  // Draggable Cropper Modal State
   const [ocrTarget, setOcrTarget] = useState<'tariff' | 'wattage' | null>(null);
-  const [scannerImageSrc, setScannerImageSrc] = useState<string | null>(null);
-  const [useCenterFrame, setUseCenterFrame] = useState<boolean>(true);
+  const [cropImageSrc, setCropImageSrc] = useState<string | null>(null);
+  const [cropBox, setCropBox] = useState<CropBox>({ x: 12, y: 25, w: 76, h: 36 });
+  const [dragMode, setDragMode] = useState<DragMode>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [scanStatus, setScanStatus] = useState<string>('');
   const [ocrFeedback, setOcrFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
 
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const dragOriginRef = useRef<{ clientX: number; clientY: number; box: CropBox } | null>(null);
 
   // Sync to localStorage
   useEffect(() => { localStorage.setItem('wb_dark', String(darkMode)); }, [darkMode]);
@@ -216,32 +221,111 @@ export default function App() {
     setShowTariffModal(false);
   };
 
-  // Render either the centered guide box (80% width x 42% height) or full image at high resolution locally
-  const buildScannerCanvas = (src: string, centerOnly: boolean): Promise<HTMLCanvasElement> =>
+  // Start dragging the box or any corner on touch/mouse
+  const handlePointerDown = (e: React.PointerEvent, mode: Exclude<DragMode, null>) => {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragMode(mode);
+    dragOriginRef.current = {
+      clientX: e.clientX,
+      clientY: e.clientY,
+      box: { ...cropBox },
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent) => {
+    if (!dragMode || !dragOriginRef.current || !stageRef.current) return;
+    const rect = stageRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const dx = ((e.clientX - dragOriginRef.current.clientX) / rect.width) * 100;
+    const dy = ((e.clientY - dragOriginRef.current.clientY) / rect.height) * 100;
+    const start = dragOriginRef.current.box;
+    const minDim = 12;
+
+    if (dragMode === 'move') {
+      const x = Math.max(0, Math.min(100 - start.w, start.x + dx));
+      const y = Math.max(0, Math.min(100 - start.h, start.y + dy));
+      setCropBox({ ...start, x, y });
+      return;
+    }
+
+    let { x, y, w, h } = start;
+    if (dragMode.includes('e')) {
+      w = Math.max(minDim, Math.min(100 - x, start.w + dx));
+    }
+    if (dragMode.includes('s')) {
+      h = Math.max(minDim, Math.min(100 - y, start.h + dy));
+    }
+    if (dragMode.includes('w')) {
+      const maxX = start.x + start.w - minDim;
+      const nextX = Math.max(0, Math.min(maxX, start.x + dx));
+      w = start.w + (start.x - nextX);
+      x = nextX;
+    }
+    if (dragMode.includes('n')) {
+      const maxY = start.y + start.h - minDim;
+      const nextY = Math.max(0, Math.min(maxY, start.y + dy));
+      h = start.h + (start.y - nextY);
+      y = nextY;
+    }
+    setCropBox({ x, y, w, h });
+  };
+
+  const handlePointerUp = () => {
+    setDragMode(null);
+    dragOriginRef.current = null;
+  };
+
+  // Crop the actual displayed image region using object-contain bounds so the box matches what you see
+  const buildCroppedCanvas = (src: string, box: CropBox): Promise<HTMLCanvasElement> =>
     new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => {
-        let sx = 0;
-        let sy = 0;
-        let sw = img.naturalWidth;
-        let sh = img.naturalHeight;
+        const container = stageRef.current;
+        const cw = container?.clientWidth || img.naturalWidth;
+        const ch = container?.clientHeight || img.naturalHeight;
 
-        if (centerOnly) {
-          sw = Math.round(img.naturalWidth * 0.82);
-          sh = Math.round(img.naturalHeight * 0.42);
-          sx = Math.round((img.naturalWidth - sw) / 2);
-          sy = Math.round((img.naturalHeight - sh) / 2);
+        const imgAspect = img.naturalWidth / Math.max(1, img.naturalHeight);
+        const boxAspect = cw / Math.max(1, ch);
+
+        let drawW = cw;
+        let drawH = ch;
+        let offsetX = 0;
+        let offsetY = 0;
+
+        if (imgAspect > boxAspect) {
+          drawH = cw / imgAspect;
+          offsetY = (ch - drawH) / 2;
+        } else {
+          drawW = ch * imgAspect;
+          offsetX = (cw - drawW) / 2;
         }
 
+        const selLeft = (box.x / 100) * cw;
+        const selTop = (box.y / 100) * ch;
+        const selRight = ((box.x + box.w) / 100) * cw;
+        const selBottom = ((box.y + box.h) / 100) * ch;
+
+        const clampedLeft = Math.max(offsetX, Math.min(offsetX + drawW, selLeft));
+        const clampedTop = Math.max(offsetY, Math.min(offsetY + drawH, selTop));
+        const clampedRight = Math.max(offsetX, Math.min(offsetX + drawW, selRight));
+        const clampedBottom = Math.max(offsetY, Math.min(offsetY + drawH, selBottom));
+
+        const sx = ((clampedLeft - offsetX) / Math.max(1, drawW)) * img.naturalWidth;
+        const sy = ((clampedTop - offsetY) / Math.max(1, drawH)) * img.naturalHeight;
+        const sw = Math.max(24, ((clampedRight - clampedLeft) / Math.max(1, drawW)) * img.naturalWidth);
+        const sh = Math.max(24, ((clampedBottom - clampedTop) / Math.max(1, drawH)) * img.naturalHeight);
+
         const targetWidth = Math.max(sw, 1800);
-        const scale = Math.min(2.5, targetWidth / Math.max(1, sw));
+        const scale = Math.min(3, targetWidth / Math.max(1, sw));
         const canvas = document.createElement('canvas');
         canvas.width = Math.round(sw * scale);
         canvas.height = Math.round(sh * scale);
 
         const ctx = canvas.getContext('2d');
         if (!ctx) return reject(new Error('Canvas unsupported'));
-        ctx.filter = 'contrast(1.25) brightness(1.05)';
+        ctx.filter = 'contrast(1.3) brightness(1.05)';
         ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
         resolve(canvas);
       };
@@ -264,17 +348,10 @@ export default function App() {
       const withoutCurrency = line.replace(/[£€$]\s*\d+(?:\.\d+)?/g, ' ');
 
       const explicitMatches = [
-        ...withoutCurrency.matchAll(/\b(\d{1,2}\.\d{1,4})\s*(?:p\b|pence|c\b|cents|\/kwh|kwh)/gi),
+        ...withoutCurrency.matchAll(/\b(\d{1,2}\.\d{1,4})\s*(?:p\b|pence|c\b|cents|\/kwh|kwh)?/gi),
       ];
 
-      const threeDecimalMatches =
-        explicitMatches.length === 0
-          ? [...withoutCurrency.matchAll(/\b(\d{1,2}\.\d{3})\b/g)]
-          : [];
-
-      const rawMatches = [...explicitMatches, ...threeDecimalMatches];
-
-      for (const m of rawMatches) {
+      for (const m of explicitMatches) {
         const val = parseFloat(m[1]);
         if (isNaN(val) || val < 1.5 || val > 95) continue;
 
@@ -301,19 +378,23 @@ export default function App() {
     if (uniqueValues.length === 0) {
       setOcrFeedback({
         type: 'err',
-        msg: 'No clear unit rate found—try toggling Full Image or enter manually.',
+        msg: 'No number detected inside the box—drag closer to the digits or type manually.',
       });
       return false;
     }
 
     if (uniqueValues.length === 1) {
       const onlyVal = uniqueValues[0];
-      setDraftStructure('single');
-      setDraftPeriod('single');
-      setDraftSingle(onlyVal.toString());
+      if (draftStructure === 'single') {
+        setDraftSingle(onlyVal.toString());
+      } else if (draftPeriod === 'offpeak') {
+        setDraftOffPeak(onlyVal.toString());
+      } else {
+        setDraftPeak(onlyVal.toString());
+      }
       setOcrFeedback({
         type: 'ok',
-        msg: `Single rate detected (${onlyVal}p/kWh). Verify before saving.`,
+        msg: `Detected ${onlyVal}p. Verify before saving.`,
       });
       return true;
     }
@@ -338,7 +419,7 @@ export default function App() {
 
     setOcrFeedback({
       type: 'ok',
-      msg: `Two rates found: High/Peak ${highVal}p & Low/Off-Peak ${lowVal}p. Tap any chip below to adjust.`,
+      msg: `Found ${highVal}p and ${lowVal}p. Tap any chip below to assign.`,
     });
     return true;
   };
@@ -351,21 +432,25 @@ export default function App() {
     const wMatches = [...cleanText.matchAll(/\b(\d{1,4}(?:\.\d+)?)\s*w(?:att)?s?\b/gi)].map(m =>
       Math.round(parseFloat(m[1]))
     );
-    const candidates = [...kwMatches, ...wMatches].filter(n => n >= 5 && n <= 15000);
+    const plainNumbers = [...cleanText.matchAll(/\b(\d{2,4}(?:\.\d+)?)\b/g)].map(m =>
+      Math.round(parseFloat(m[1]))
+    );
+
+    const candidates = [...kwMatches, ...wMatches, ...plainNumbers].filter(n => n >= 5 && n <= 15000);
 
     if (candidates.length > 0) {
-      const best = Math.max(...candidates);
+      const best = kwMatches[0] ?? wMatches[0] ?? Math.max(...candidates);
       setNewWattage(best.toString());
       setOcrFeedback({
         type: 'ok',
-        msg: `Detected ${best}W. Double-check the sticker and edit if needed.`,
+        msg: `Detected ${best}W. Double-check before saving.`,
       });
       return true;
     }
 
     setOcrFeedback({
       type: 'err',
-      msg: 'Could not read W / kW clearly—toggle Full Image, type manually, or tap "?".',
+      msg: 'Could not read wattage inside box—drag closer to the numbers or type manually.',
     });
     return false;
   };
@@ -391,21 +476,21 @@ export default function App() {
 
     const reader = new FileReader();
     reader.onload = () => {
-      setScannerImageSrc(reader.result as string);
-      setUseCenterFrame(true);
+      setCropImageSrc(reader.result as string);
+      setCropBox({ x: 12, y: 25, w: 76, h: 36 });
       setOcrFeedback(null);
     };
     reader.readAsDataURL(file);
   };
 
-  const runCenterFrameScan = async () => {
-    if (!scannerImageSrc || !ocrTarget) return;
+  const runDraggableCropScan = async () => {
+    if (!cropImageSrc || !ocrTarget) return;
 
     setIsScanning(true);
-    setScanStatus('Preparing frame locally...');
+    setScanStatus('Cropping selected area locally...');
 
     try {
-      const canvas = await buildScannerCanvas(scannerImageSrc, useCenterFrame);
+      const canvas = await buildCroppedCanvas(cropImageSrc, cropBox);
       const result = await Tesseract.recognize(canvas, 'eng', {
         logger: m => {
           if (m.status === 'recognizing text') {
@@ -420,7 +505,7 @@ export default function App() {
           : parseWattageFromOcr(result.data.text);
 
       if (matched) {
-        setScannerImageSrc(null);
+        setCropImageSrc(null);
       }
     } catch {
       setOcrFeedback({
@@ -1225,66 +1310,77 @@ export default function App() {
         </div>
       )}
 
-      {/* MODAL: Clean Center-Frame Scanner (No Corner Handles) */}
-      {scannerImageSrc && (
+      {/* MODAL: Touch-Friendly Draggable & Resizable Box */}
+      {cropImageSrc && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4">
           <div className={`w-full max-w-sm rounded-2xl border p-4 space-y-3 ${cardBg}`}>
             <div className="flex items-center justify-between">
               <h3 className="flex items-center gap-1.5 text-sm font-bold">
-                <ScanLine className="h-4 w-4 text-emerald-500" />
-                {ocrTarget === 'tariff' ? 'Center Tariff Rates' : 'Center W / kW Label'}
+                <Crop className="h-4 w-4 text-emerald-500" />
+                {ocrTarget === 'tariff' ? 'Drag Box Over Rate' : 'Drag Box Over Watts'}
               </h3>
               <button
                 type="button"
                 disabled={isScanning}
-                onClick={() => setScannerImageSrc(null)}
+                onClick={() => setCropImageSrc(null)}
               >
                 <X className="h-5 w-5 text-slate-400" />
               </button>
             </div>
 
-            {/* Mode Toggle: Center Frame vs Full Image */}
-            <div className="grid grid-cols-2 gap-1.5 text-xs">
-              <button
-                type="button"
-                disabled={isScanning}
-                onClick={() => setUseCenterFrame(true)}
-                className={`rounded-lg py-1.5 font-bold ${
-                  useCenterFrame ? 'bg-emerald-500 text-white' : inputBg
-                }`}
-              >
-                Center Frame
-              </button>
-              <button
-                type="button"
-                disabled={isScanning}
-                onClick={() => setUseCenterFrame(false)}
-                className={`rounded-lg py-1.5 font-bold ${
-                  !useCenterFrame ? 'bg-emerald-500 text-white' : inputBg
-                }`}
-              >
-                Full Image
-              </button>
-            </div>
-
-            {/* Image Preview with Clean Centered Target Box */}
-            <div className="relative flex max-h-64 w-full items-center justify-center overflow-hidden rounded-xl border border-slate-700 bg-black">
+            <div
+              ref={stageRef}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+              className="relative h-72 w-full select-none overflow-hidden rounded-xl border border-slate-700 bg-black touch-none"
+            >
               <img
-                src={scannerImageSrc}
-                alt="Scan preview"
-                className="max-h-64 w-full object-contain"
+                src={cropImageSrc}
+                alt="Drag box over numbers"
+                draggable={false}
+                className="h-full w-full object-contain pointer-events-none"
               />
-              {useCenterFrame && (
-                <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                  <div className="h-[42%] w-[82%] rounded-lg border-2 border-emerald-400 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]" />
-                </div>
-              )}
+
+              <div
+                onPointerDown={e => handlePointerDown(e, 'move')}
+                style={{
+                  left: `${cropBox.x}%`,
+                  top: `${cropBox.y}%`,
+                  width: `${cropBox.w}%`,
+                  height: `${cropBox.h}%`,
+                }}
+                className="absolute cursor-move border-2 border-emerald-400 bg-emerald-400/20 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)] touch-none"
+              >
+                <button
+                  type="button"
+                  aria-label="Resize top-left"
+                  onPointerDown={e => handlePointerDown(e, 'nw')}
+                  className="absolute -left-2.5 -top-2.5 h-5 w-5 rounded-full border-2 border-slate-950 bg-emerald-400 touch-none"
+                />
+                <button
+                  type="button"
+                  aria-label="Resize top-right"
+                  onPointerDown={e => handlePointerDown(e, 'ne')}
+                  className="absolute -right-2.5 -top-2.5 h-5 w-5 rounded-full border-2 border-slate-950 bg-emerald-400 touch-none"
+                />
+                <button
+                  type="button"
+                  aria-label="Resize bottom-left"
+                  onPointerDown={e => handlePointerDown(e, 'sw')}
+                  className="absolute -bottom-2.5 -left-2.5 h-5 w-5 rounded-full border-2 border-slate-950 bg-emerald-400 touch-none"
+                />
+                <button
+                  type="button"
+                  aria-label="Resize bottom-right"
+                  onPointerDown={e => handlePointerDown(e, 'se')}
+                  className="absolute -bottom-2.5 -right-2.5 h-5 w-5 rounded-full border-2 border-slate-950 bg-emerald-400 touch-none"
+                />
+              </div>
             </div>
 
             <p className="text-[11px] text-slate-400">
-              {useCenterFrame
-                ? 'Position the rate or wattage inside the center box. Processed locally on your device.'
-                : 'Scanning the entire image locally on your device.'}
+              Touch inside the green box to move it, or drag any corner circle to resize. Processed locally on your device.
             </p>
 
             {isScanning && (
@@ -1299,10 +1395,10 @@ export default function App() {
             <button
               type="button"
               disabled={isScanning}
-              onClick={runCenterFrameScan}
+              onClick={runDraggableCropScan}
               className="w-full rounded-xl bg-emerald-500 py-3 text-xs font-bold text-white disabled:opacity-50"
             >
-              {isScanning ? 'Scanning...' : useCenterFrame ? 'Scan Center Frame' : 'Scan Full Image'}
+              {isScanning ? 'Scanning Selected Box...' : 'Scan Selected Box'}
             </button>
           </div>
         </div>
