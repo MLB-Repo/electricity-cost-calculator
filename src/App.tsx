@@ -3,7 +3,7 @@ import Tesseract from 'tesseract.js';
 import {
   Zap, Plus, Camera, Image as ImageIcon, Trash2, Settings, Crown, Clock,
   Sun, Moon, Check, X, ShieldCheck, FileText, HelpCircle, ArrowLeftRight,
-  Crop, RotateCw, ZoomIn
+  Crop, RotateCw, ZoomIn, Search
 } from 'lucide-react';
 
 interface Appliance {
@@ -12,6 +12,12 @@ interface Appliance {
   wattage: number;
   hours: number;
   minutes: number;
+}
+
+interface AppliancePreset {
+  name: string;
+  category: string;
+  watts: number;
 }
 
 type TariffStructure = 'dual' | 'single';
@@ -24,13 +30,53 @@ const DEFAULT_APPLIANCES: Appliance[] = [
   { id: '2', name: 'Dehumidifier', wattage: 280, hours: 6, minutes: 0 },
 ];
 
-const WATTAGE_PRESETS = [
-  { label: 'Laptop (65W)', watts: 65 },
-  { label: 'Brick (130W)', watts: 130 },
-  { label: 'Dehumidifier (280W)', watts: 280 },
-  { label: 'Air Fryer (1500W)', watts: 1500 },
-  { label: 'Heater (2000W)', watts: 2000 },
-  { label: 'Kettle (2400W)', watts: 2400 },
+const WATTAGE_PRESETS: AppliancePreset[] = [
+  // Heating & Climate
+  { name: 'Fan Heater (2kW)', category: 'Heating', watts: 2000 },
+  { name: 'Oil-Filled Radiator', category: 'Heating', watts: 1500 },
+  { name: 'Convector Heater', category: 'Heating', watts: 2000 },
+  { name: 'Electric Blanket', category: 'Heating', watts: 100 },
+  { name: 'Heated Towel Rail', category: 'Heating', watts: 150 },
+  { name: 'Dehumidifier', category: 'Climate', watts: 280 },
+  { name: 'Portable Air Conditioner', category: 'Climate', watts: 1100 },
+  { name: 'Desk / Tower Fan', category: 'Climate', watts: 45 },
+  { name: 'Air Purifier', category: 'Climate', watts: 40 },
+
+  // Kitchen & Cooking
+  { name: 'Electric Kettle', category: 'Kitchen', watts: 2400 },
+  { name: 'Air Fryer', category: 'Kitchen', watts: 1500 },
+  { name: 'Microwave Oven', category: 'Kitchen', watts: 900 },
+  { name: 'Electric Oven (Fan)', category: 'Kitchen', watts: 2200 },
+  { name: 'Induction Hob (Single Ring)', category: 'Kitchen', watts: 1800 },
+  { name: 'Toaster (2-Slice)', category: 'Kitchen', watts: 850 },
+  { name: 'Coffee / Espresso Machine', category: 'Kitchen', watts: 1350 },
+  { name: 'Dishwasher (Heating Cycle)', category: 'Kitchen', watts: 1800 },
+  { name: 'Fridge Freezer (Running)', category: 'Kitchen', watts: 120 },
+
+  // Laundry & Cleaning
+  { name: 'Washing Machine (Heating)', category: 'Laundry', watts: 2000 },
+  { name: 'Heat Pump Tumble Dryer', category: 'Laundry', watts: 800 },
+  { name: 'Vented / Condenser Dryer', category: 'Laundry', watts: 2500 },
+  { name: 'Heated Clothes Airer', category: 'Laundry', watts: 220 },
+  { name: 'Steam Iron', category: 'Laundry', watts: 2200 },
+  { name: 'Corded Vacuum Cleaner', category: 'Cleaning', watts: 750 },
+
+  // Computing & Entertainment
+  { name: 'Standard Laptop Charger', category: 'Computing', watts: 65 },
+  { name: 'Workstation Laptop Brick', category: 'Computing', watts: 130 },
+  { name: 'Gaming Laptop Brick', category: 'Computing', watts: 230 },
+  { name: 'Gaming Desktop PC (Load)', category: 'Computing', watts: 550 },
+  { name: 'Computer Monitor (27")', category: 'Computing', watts: 35 },
+  { name: 'Wi-Fi Router', category: 'Computing', watts: 12 },
+  { name: 'OLED / LED TV (55")', category: 'Entertainment', watts: 110 },
+  { name: 'Games Console (Active)', category: 'Entertainment', watts: 180 },
+
+  // Personal Care & Home
+  { name: 'Hair Dryer', category: 'Personal Care', watts: 1800 },
+  { name: 'Hair Straighteners', category: 'Personal Care', watts: 150 },
+  { name: 'Electric Shower (8.5kW)', category: 'Bathroom', watts: 8500 },
+  { name: 'EV Granny Charger (3-Pin)', category: 'Transport', watts: 2300 },
+  { name: 'Home EV Wallbox (7kW)', category: 'Transport', watts: 7000 },
 ];
 
 export default function App() {
@@ -76,9 +122,10 @@ export default function App() {
   const [showWattHelp, setShowWattHelp] = useState<boolean>(false);
   const [legalDoc, setLegalDoc] = useState<'terms' | 'privacy' | null>(null);
 
-  // Add Appliance Form
+  // Add Appliance Form & Preset Search
   const [newName, setNewName] = useState('');
   const [newWattage, setNewWattage] = useState('');
+  const [presetSearch, setPresetSearch] = useState('');
 
   // Tariff Modal Draft State (Manual Only)
   const [draftStructure, setDraftStructure] = useState<TariffStructure>(tariffStructure);
@@ -151,6 +198,16 @@ export default function App() {
 
   const selectedApp = appliances.find(a => a.id === selectedId) || appliances[0];
 
+  const filteredPresets = WATTAGE_PRESETS.filter(item => {
+    const q = presetSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      item.name.toLowerCase().includes(q) ||
+      item.category.toLowerCase().includes(q) ||
+      item.watts.toString().includes(q)
+    );
+  });
+
   const calcHourlyAtRate = (watts: number, ratePence: number) => (watts / 1000) * (ratePence / 100);
   const calcSessionAtRate = (app: Appliance, ratePence: number) => {
     const totalHours = (app.hours || 0) + (app.minutes || 0) / 60;
@@ -169,8 +226,20 @@ export default function App() {
     }
     setNewName('');
     setNewWattage('');
+    setPresetSearch('');
     setOcrFeedback(null);
     setShowAddModal(true);
+  };
+
+  const handleSelectPreset = (preset: AppliancePreset) => {
+    if (!isPremium) {
+      setShowPaywall(true);
+      return;
+    }
+    setNewWattage(preset.watts.toString());
+    if (!newName.trim()) {
+      setNewName(preset.name);
+    }
   };
 
   const handleSaveAppliance = (e: React.FormEvent) => {
@@ -366,7 +435,7 @@ export default function App() {
 
     setOcrFeedback({
       type: 'err',
-      msg: 'Could not read wattage clearly—pick a preset below or type the wattage manually.',
+      msg: 'Could not read wattage clearly—search the preset library or type the wattage manually.',
     });
     return false;
   };
@@ -434,7 +503,7 @@ export default function App() {
   const handlePurchasePremium = () => {
     setIsPremium(true);
     setShowPaywall(false);
-    alert('Premium Unlocked! Unlimited appliances, Tariff Switch Comparison, and Experimental Label Scan are active.');
+    alert('Premium Unlocked! Unlimited appliances, Searchable Wattage Library, Tariff Switch Comparison, and Experimental Label Scan are active.');
   };
 
   const handleWipeAllData = () => {
@@ -1075,7 +1144,7 @@ export default function App() {
         </div>
       )}
 
-      {/* MODAL: Add Appliance (Presets + Manual + Experimental Label Scan) */}
+      {/* MODAL: Add Appliance (Searchable Pro Wattage Library + Manual + Experimental Scan) */}
       {showAddModal && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4">
           <form onSubmit={handleSaveAppliance} className={`max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-2xl border p-5 space-y-4 ${cardBg}`}>
@@ -1121,20 +1190,78 @@ export default function App() {
               />
             </div>
 
-            {/* Quick-Tap Common Wattage Presets */}
-            <div>
-              <span className="block text-[11px] text-slate-400 mb-1.5">Quick wattage presets:</span>
-              <div className="flex flex-wrap gap-1.5">
-                {WATTAGE_PRESETS.map(p => (
+            {/* PRO FEATURE: Searchable Common Appliance Wattage Library */}
+            <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-xs font-bold text-amber-500">
+                  <Crown className="h-3.5 w-3.5" /> Common Appliance Library ({WATTAGE_PRESETS.length})
+                </span>
+                {!isPremium && (
                   <button
-                    key={p.label}
                     type="button"
-                    onClick={() => setNewWattage(p.watts.toString())}
-                    className={`rounded-lg border px-2 py-1 text-[11px] font-semibold ${inputBg}`}
+                    onClick={() => setShowPaywall(true)}
+                    className="rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-extrabold text-slate-950"
                   >
-                    {p.label}
+                    Unlock PRO
                   </button>
-                ))}
+                )}
+              </div>
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder={isPremium ? 'Search kettle, heater, TV, 2000...' : 'Upgrade to Pro to search & select presets'}
+                  value={presetSearch}
+                  onFocus={() => { if (!isPremium) setShowPaywall(true); }}
+                  onChange={e => {
+                    if (!isPremium) {
+                      setShowPaywall(true);
+                      return;
+                    }
+                    setPresetSearch(e.target.value);
+                  }}
+                  className={`w-full rounded-lg border py-1.5 pl-8 pr-7 text-xs focus:border-amber-500 focus:outline-none ${inputBg}`}
+                />
+                {presetSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setPresetSearch('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5">
+                {filteredPresets.length === 0 ? (
+                  <p className="py-2 text-center text-[11px] text-slate-400">
+                    No matching preset—type the wattage manually above.
+                  </p>
+                ) : (
+                  filteredPresets.map(preset => (
+                    <button
+                      key={`${preset.category}-${preset.name}`}
+                      type="button"
+                      onClick={() => handleSelectPreset(preset)}
+                      className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs transition ${
+                        isPremium
+                          ? `${inputBg} hover:border-emerald-500`
+                          : `${inputBg} opacity-75`
+                      }`}
+                    >
+                      <div>
+                        <div className="font-semibold leading-tight">{preset.name}</div>
+                        <div className="text-[10px] text-slate-400">{preset.category}</div>
+                      </div>
+                      <span className="flex items-center gap-1 font-extrabold text-emerald-500">
+                        {preset.watts}W
+                        {!isPremium && <Crown className="h-3 w-3 text-amber-500" />}
+                      </span>
+                    </button>
+                  ))
+                )}
               </div>
             </div>
 
@@ -1357,12 +1484,13 @@ export default function App() {
               <button onClick={() => setShowPaywall(false)}><X className="h-5 w-5 text-slate-400" /></button>
             </div>
 
-            <h3 className="text-xl font-extrabold">Track Unlimited Devices & Compare Tariff Switches</h3>
+            <h3 className="text-xl font-extrabold">Searchable Wattage Library, Unlimited Devices & Tariff Switches</h3>
             <p className="text-xs text-slate-400">
-              Free accounts include up to 3 manual devices. Upgrade once to unlock unlimited devices, tariff switch comparisons, and experimental label scan.
+              Free accounts include up to 3 manual devices. Upgrade once to unlock the searchable appliance library, unlimited devices, and tariff switch comparisons.
             </p>
 
             <ul className="space-y-2 text-xs">
+              <li className="flex items-center gap-2"><Check className="h-4 w-4 text-emerald-500" /> Searchable Common Appliance Wattage Library</li>
               <li className="flex items-center gap-2"><Check className="h-4 w-4 text-emerald-500" /> Unlimited Saved Appliances</li>
               <li className="flex items-center gap-2"><Check className="h-4 w-4 text-emerald-500" /> Tariff Switch Cost Comparison per Device</li>
               <li className="flex items-center gap-2"><Check className="h-4 w-4 text-emerald-500" /> Experimental On-Device Label Scan (Beta)</li>
