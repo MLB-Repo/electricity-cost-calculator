@@ -1,0 +1,11 @@
+{
+  "name": "WattBudget - Energy Cost Calculator",
+  "short_name": "WattBudget",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#020617",
+  "theme_color": "#10b981",
+  "icons": [
+    { "src": "https://cdn-icons-png.flaticon.com/512/3103/3103446.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
