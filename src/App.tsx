@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import Tesseract from 'tesseract.js';
 import {
   Zap, Plus, Camera, Image as ImageIcon, Trash2, Settings, Crown, Clock,
-  Sun, Moon, Check, X, ShieldCheck, FileText, HelpCircle, ArrowLeftRight
+  Sun, Moon, Check, X, ShieldCheck, FileText, HelpCircle, ArrowLeftRight, ScanLine
 } from 'lucide-react';
 
 interface Appliance {
@@ -89,8 +89,10 @@ export default function App() {
   const [draftPeriod, setDraftPeriod] = useState<ActivePeriod>(activePeriod);
   const [detectedRates, setDetectedRates] = useState<CandidateRate[]>([]);
 
-  // Direct Image OCR State
+  // Center-Frame Scanner Modal State
   const [ocrTarget, setOcrTarget] = useState<'tariff' | 'wattage' | null>(null);
+  const [scannerImageSrc, setScannerImageSrc] = useState<string | null>(null);
+  const [useCenterFrame, setUseCenterFrame] = useState<boolean>(true);
   const [isScanning, setIsScanning] = useState(false);
   const [scanStatus, setScanStatus] = useState<string>('');
   const [ocrFeedback, setOcrFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
@@ -147,7 +149,6 @@ export default function App() {
 
   const selectedApp = appliances.find(a => a.id === selectedId) || appliances[0];
 
-  // Cost Calculations
   const calcHourlyAtRate = (watts: number, ratePence: number) => (watts / 1000) * (ratePence / 100);
   const calcSessionAtRate = (app: Appliance, ratePence: number) => {
     const totalHours = (app.hours || 0) + (app.minutes || 0) / 60;
@@ -215,32 +216,39 @@ export default function App() {
     setShowTariffModal(false);
   };
 
-  // Upscale image locally on canvas for sharper OCR on small bill text
-  const prepareImageForOcr = (file: File): Promise<HTMLCanvasElement> =>
+  // Render either the centered guide box (80% width x 42% height) or full image at high resolution locally
+  const buildScannerCanvas = (src: string, centerOnly: boolean): Promise<HTMLCanvasElement> =>
     new Promise((resolve, reject) => {
-      const url = URL.createObjectURL(file);
       const img = new Image();
       img.onload = () => {
-        URL.revokeObjectURL(url);
-        const targetWidth = Math.max(img.width, 1800);
-        const scale = Math.min(2.5, targetWidth / Math.max(1, img.width));
+        let sx = 0;
+        let sy = 0;
+        let sw = img.naturalWidth;
+        let sh = img.naturalHeight;
+
+        if (centerOnly) {
+          sw = Math.round(img.naturalWidth * 0.82);
+          sh = Math.round(img.naturalHeight * 0.42);
+          sx = Math.round((img.naturalWidth - sw) / 2);
+          sy = Math.round((img.naturalHeight - sh) / 2);
+        }
+
+        const targetWidth = Math.max(sw, 1800);
+        const scale = Math.min(2.5, targetWidth / Math.max(1, sw));
         const canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
+        canvas.width = Math.round(sw * scale);
+        canvas.height = Math.round(sh * scale);
+
         const ctx = canvas.getContext('2d');
         if (!ctx) return reject(new Error('Canvas unsupported'));
         ctx.filter = 'contrast(1.25) brightness(1.05)';
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
         resolve(canvas);
       };
-      img.onerror = () => {
-        URL.revokeObjectURL(url);
-        reject(new Error('Image load error'));
-      };
-      img.src = url;
+      img.onerror = () => reject(new Error('Image load error'));
+      img.src = src;
     });
 
-  // Smart local parser covering Peak/Day, Off-Peak/Night/Saving, and Single-Rate bills
   const parseTariffFromOcr = (fullText: string) => {
     const lines = fullText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     const candidates: CandidateRate[] = [];
@@ -249,21 +257,16 @@ export default function App() {
       const line = lines[i];
       const lower = line.toLowerCase();
 
-      // Skip daily standing charges, subtotals, IDs, and meter readings
       if (IGNORE_LINE_KEYWORDS.some(kw => lower.includes(kw))) continue;
       if (lower.includes('electricity charges') || lower.includes('gas charges') || lower.includes('subtotal')) continue;
 
       const nearbyText = `${lines[i - 1] || ''} ${line} ${lines[i + 1] || ''}`.toLowerCase();
-
-      // Remove currency figures (£23.51, €14.20) so subtotals are never treated as p/kWh
       const withoutCurrency = line.replace(/[£€$]\s*\d+(?:\.\d+)?/g, ' ');
 
-      // 1. Match explicit unit rates (e.g. 28.49p/kWh, 8.57p, 5.397p)
       const explicitMatches = [
         ...withoutCurrency.matchAll(/\b(\d{1,2}\.\d{1,4})\s*(?:p\b|pence|c\b|cents|\/kwh|kwh)/gi),
       ];
 
-      // 2. Match 3-decimal unit rates (e.g. 5.397 or 9.768 on UK bills where tiny 'p' gets dropped)
       const threeDecimalMatches =
         explicitMatches.length === 0
           ? [...withoutCurrency.matchAll(/\b(\d{1,2}\.\d{3})\b/g)]
@@ -298,9 +301,9 @@ export default function App() {
     if (uniqueValues.length === 0) {
       setOcrFeedback({
         type: 'err',
-        msg: 'No clear unit rate (p/kWh) detected—zoom closer to the rate section or enter manually.',
+        msg: 'No clear unit rate found—try toggling Full Image or enter manually.',
       });
-      return;
+      return false;
     }
 
     if (uniqueValues.length === 1) {
@@ -312,7 +315,7 @@ export default function App() {
         type: 'ok',
         msg: `Single rate detected (${onlyVal}p/kWh). Verify before saving.`,
       });
-      return;
+      return true;
     }
 
     const peakCandidate =
@@ -337,6 +340,7 @@ export default function App() {
       type: 'ok',
       msg: `Two rates found: High/Peak ${highVal}p & Low/Off-Peak ${lowVal}p. Tap any chip below to adjust.`,
     });
+    return true;
   };
 
   const parseWattageFromOcr = (fullText: string) => {
@@ -356,12 +360,14 @@ export default function App() {
         type: 'ok',
         msg: `Detected ${best}W. Double-check the sticker and edit if needed.`,
       });
-    } else {
-      setOcrFeedback({
-        type: 'err',
-        msg: 'Could not read W / kW clearly. Type the wattage manually or tap "?" for help.',
-      });
+      return true;
     }
+
+    setOcrFeedback({
+      type: 'err',
+      msg: 'Could not read W / kW clearly—toggle Full Image, type manually, or tap "?".',
+    });
+    return false;
   };
 
   const triggerScanSource = (target: 'tariff' | 'wattage', source: 'camera' | 'gallery') => {
@@ -378,18 +384,29 @@ export default function App() {
     }
   };
 
-  const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !ocrTarget) return;
 
+    const reader = new FileReader();
+    reader.onload = () => {
+      setScannerImageSrc(reader.result as string);
+      setUseCenterFrame(true);
+      setOcrFeedback(null);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const runCenterFrameScan = async () => {
+    if (!scannerImageSrc || !ocrTarget) return;
+
     setIsScanning(true);
-    setScanStatus('Enhancing image locally...');
-    setOcrFeedback(null);
+    setScanStatus('Preparing frame locally...');
 
     try {
-      const preparedCanvas = await prepareImageForOcr(file);
-      const result = await Tesseract.recognize(preparedCanvas, 'eng', {
+      const canvas = await buildScannerCanvas(scannerImageSrc, useCenterFrame);
+      const result = await Tesseract.recognize(canvas, 'eng', {
         logger: m => {
           if (m.status === 'recognizing text') {
             setScanStatus(`Scanning locally (${Math.round(m.progress * 100)}%)...`);
@@ -397,10 +414,13 @@ export default function App() {
         },
       });
 
-      if (ocrTarget === 'tariff') {
-        parseTariffFromOcr(result.data.text);
-      } else {
-        parseWattageFromOcr(result.data.text);
+      const matched =
+        ocrTarget === 'tariff'
+          ? parseTariffFromOcr(result.data.text)
+          : parseWattageFromOcr(result.data.text);
+
+      if (matched) {
+        setScannerImageSrc(null);
       }
     } catch {
       setOcrFeedback({
@@ -979,16 +999,12 @@ export default function App() {
               </button>
             </div>
 
-            {isScanning && ocrTarget === 'tariff' && (
-              <p className="text-xs font-semibold text-emerald-500">{scanStatus}</p>
-            )}
             {ocrFeedback && (
               <p className={`text-xs ${ocrFeedback.type === 'ok' ? 'text-emerald-400' : 'text-rose-400'}`}>
                 {ocrFeedback.msg}
               </p>
             )}
 
-            {/* Tap-to-Assign Chips When Multiple Rates Are Detected */}
             {detectedRates.length > 0 && (
               <div className="rounded-xl border border-slate-500/20 p-2.5 space-y-2">
                 <span className="block text-[11px] font-semibold text-slate-400">
@@ -1159,9 +1175,6 @@ export default function App() {
               </button>
             </div>
 
-            {isScanning && ocrTarget === 'wattage' && (
-              <p className="text-xs font-semibold text-emerald-500">{scanStatus}</p>
-            )}
             {ocrFeedback && (
               <p className={`text-xs ${ocrFeedback.type === 'ok' ? 'text-emerald-400' : 'text-rose-400'}`}>
                 {ocrFeedback.msg}
@@ -1209,6 +1222,89 @@ export default function App() {
               Save Device
             </button>
           </form>
+        </div>
+      )}
+
+      {/* MODAL: Clean Center-Frame Scanner (No Corner Handles) */}
+      {scannerImageSrc && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4">
+          <div className={`w-full max-w-sm rounded-2xl border p-4 space-y-3 ${cardBg}`}>
+            <div className="flex items-center justify-between">
+              <h3 className="flex items-center gap-1.5 text-sm font-bold">
+                <ScanLine className="h-4 w-4 text-emerald-500" />
+                {ocrTarget === 'tariff' ? 'Center Tariff Rates' : 'Center W / kW Label'}
+              </h3>
+              <button
+                type="button"
+                disabled={isScanning}
+                onClick={() => setScannerImageSrc(null)}
+              >
+                <X className="h-5 w-5 text-slate-400" />
+              </button>
+            </div>
+
+            {/* Mode Toggle: Center Frame vs Full Image */}
+            <div className="grid grid-cols-2 gap-1.5 text-xs">
+              <button
+                type="button"
+                disabled={isScanning}
+                onClick={() => setUseCenterFrame(true)}
+                className={`rounded-lg py-1.5 font-bold ${
+                  useCenterFrame ? 'bg-emerald-500 text-white' : inputBg
+                }`}
+              >
+                Center Frame
+              </button>
+              <button
+                type="button"
+                disabled={isScanning}
+                onClick={() => setUseCenterFrame(false)}
+                className={`rounded-lg py-1.5 font-bold ${
+                  !useCenterFrame ? 'bg-emerald-500 text-white' : inputBg
+                }`}
+              >
+                Full Image
+              </button>
+            </div>
+
+            {/* Image Preview with Clean Centered Target Box */}
+            <div className="relative flex max-h-64 w-full items-center justify-center overflow-hidden rounded-xl border border-slate-700 bg-black">
+              <img
+                src={scannerImageSrc}
+                alt="Scan preview"
+                className="max-h-64 w-full object-contain"
+              />
+              {useCenterFrame && (
+                <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                  <div className="h-[42%] w-[82%] rounded-lg border-2 border-emerald-400 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]" />
+                </div>
+              )}
+            </div>
+
+            <p className="text-[11px] text-slate-400">
+              {useCenterFrame
+                ? 'Position the rate or wattage inside the center box. Processed locally on your device.'
+                : 'Scanning the entire image locally on your device.'}
+            </p>
+
+            {isScanning && (
+              <p className="text-xs font-semibold text-emerald-500">{scanStatus}</p>
+            )}
+            {ocrFeedback && (
+              <p className={`text-xs ${ocrFeedback.type === 'ok' ? 'text-emerald-400' : 'text-rose-400'}`}>
+                {ocrFeedback.msg}
+              </p>
+            )}
+
+            <button
+              type="button"
+              disabled={isScanning}
+              onClick={runCenterFrameScan}
+              className="w-full rounded-xl bg-emerald-500 py-3 text-xs font-bold text-white disabled:opacity-50"
+            >
+              {isScanning ? 'Scanning...' : useCenterFrame ? 'Scan Center Frame' : 'Scan Full Image'}
+            </button>
+          </div>
         </div>
       )}
 
