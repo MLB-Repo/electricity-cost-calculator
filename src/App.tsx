@@ -249,19 +249,27 @@ export default function App() {
       const line = lines[i];
       const lower = line.toLowerCase();
 
-      // Skip daily standing charges, totals, IDs, and meter readings
+      // Skip daily standing charges, subtotals, IDs, and meter readings
       if (IGNORE_LINE_KEYWORDS.some(kw => lower.includes(kw))) continue;
+      if (lower.includes('electricity charges') || lower.includes('gas charges') || lower.includes('subtotal')) continue;
 
       const nearbyText = `${lines[i - 1] || ''} ${line} ${lines[i + 1] || ''}`.toLowerCase();
 
-      // Look for numbers with explicit p / pence / c / cents / kWh markers, or decimals on rate-like lines
-      const explicitMatches = [...line.matchAll(/(\d{1,2}\.\d{1,4})\s*(?:p\b|pence|c\b|cents|\/kwh|kwh)/gi)];
-      const fallbackDecimalMatches =
-        explicitMatches.length === 0 && (lower.includes('rate') || lower.includes('unit') || lower.includes('charge'))
-          ? [...line.matchAll(/\b(\d{1,2}\.\d{1,4})\b/g)]
+      // Remove currency figures (£23.51, €14.20) so subtotals are never treated as p/kWh
+      const withoutCurrency = line.replace(/[£€$]\s*\d+(?:\.\d+)?/g, ' ');
+
+      // 1. Match explicit unit rates (e.g. 28.49p/kWh, 8.57p, 5.397p)
+      const explicitMatches = [
+        ...withoutCurrency.matchAll(/\b(\d{1,2}\.\d{1,4})\s*(?:p\b|pence|c\b|cents|\/kwh|kwh)/gi),
+      ];
+
+      // 2. Match 3-decimal unit rates (e.g. 5.397 or 9.768 on UK bills where tiny 'p' gets dropped)
+      const threeDecimalMatches =
+        explicitMatches.length === 0
+          ? [...withoutCurrency.matchAll(/\b(\d{1,2}\.\d{3})\b/g)]
           : [];
 
-      const rawMatches = [...explicitMatches, ...fallbackDecimalMatches];
+      const rawMatches = [...explicitMatches, ...threeDecimalMatches];
 
       for (const m of rawMatches) {
         const val = parseFloat(m[1]);
@@ -285,18 +293,16 @@ export default function App() {
     }
 
     setDetectedRates(candidates);
-
     const uniqueValues = [...new Set(candidates.map(c => c.value))];
 
     if (uniqueValues.length === 0) {
       setOcrFeedback({
         type: 'err',
-        msg: 'No clear unit rate (p/kWh) found. Enter your tariff manually below.',
+        msg: 'No clear unit rate (p/kWh) detected—zoom closer to the rate section or enter manually.',
       });
       return;
     }
 
-    // Single-rate tariff detected
     if (uniqueValues.length === 1) {
       const onlyVal = uniqueValues[0];
       setDraftStructure('single');
@@ -309,7 +315,6 @@ export default function App() {
       return;
     }
 
-    // Dual / Two-rate tariff detected (Peak/Day vs Off-Peak/Night/Saving)
     const peakCandidate =
       candidates.find(c => c.hint === 'peak') ||
       [...candidates].sort((a, b) => b.value - a.value)[0];
@@ -326,13 +331,11 @@ export default function App() {
     setDraftStructure('dual');
     if (draftPeriod === 'single') setDraftPeriod('peak');
     setDraftPeak(highVal.toString());
-    if (offPeakCandidate) {
-      setDraftOffPeak(lowVal.toString());
-    }
+    if (offPeakCandidate) setDraftOffPeak(lowVal.toString());
 
     setOcrFeedback({
       type: 'ok',
-      msg: `Two rates found: High/Peak ${highVal}p & Low/Off-Peak ${lowVal}p. Tap any chip below if you want to swap.`,
+      msg: `Two rates found: High/Peak ${highVal}p & Low/Off-Peak ${lowVal}p. Tap any chip below to adjust.`,
     });
   };
 
