@@ -16,9 +16,22 @@ interface Appliance {
 type TariffStructure = 'dual' | 'single';
 type ActivePeriod = 'peak' | 'offpeak' | 'single';
 
+interface CandidateRate {
+  value: number;
+  hint: 'peak' | 'offpeak' | 'unknown';
+  rawSnippet: string;
+}
+
 const DEFAULT_APPLIANCES: Appliance[] = [
   { id: '1', name: '2kW Fan Heater', wattage: 2000, hours: 2, minutes: 30 },
   { id: '2', name: 'Dehumidifier', wattage: 280, hours: 6, minutes: 0 },
+];
+
+const PEAK_KEYWORDS = ['peak', 'day', 'day unit', 'high', 'on-peak', 'on peak', 'evening'];
+const OFFPEAK_KEYWORDS = ['off-peak', 'off peak', 'night', 'night unit', 'low', 'saving', 'economy', 'overnight'];
+const IGNORE_LINE_KEYWORDS = [
+  'standing', '/day', 'per day', 'mpan', 'meter id', 'account', 'sort code',
+  'vat', 'total charges', 'fuel mix', 'co2', 'radioactive', 'estimated', 'read'
 ];
 
 export default function App() {
@@ -26,7 +39,6 @@ export default function App() {
   const [darkMode, setDarkMode] = useState<boolean>(() => localStorage.getItem('wb_dark') === 'true');
   const [currency, setCurrency] = useState<'GBP' | 'EUR'>(() => (localStorage.getItem('wb_curr') as 'GBP' | 'EUR') || 'GBP');
 
-  // Tariff Structure: 'dual' (Peak + Off-Peak) or 'single' (Standard/Regular)
   const [tariffStructure, setTariffStructure] = useState<TariffStructure>(
     () => (localStorage.getItem('wb_tstruct') as TariffStructure) || 'dual'
   );
@@ -75,8 +87,9 @@ export default function App() {
   const [draftOffPeak, setDraftOffPeak] = useState(offPeakRate.toString());
   const [draftSingle, setDraftSingle] = useState(singleRate.toString());
   const [draftPeriod, setDraftPeriod] = useState<ActivePeriod>(activePeriod);
+  const [detectedRates, setDetectedRates] = useState<CandidateRate[]>([]);
 
-  // Direct Image OCR State (No Cropper)
+  // Direct Image OCR State
   const [ocrTarget, setOcrTarget] = useState<'tariff' | 'wattage' | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [scanStatus, setScanStatus] = useState<string>('');
@@ -121,8 +134,8 @@ export default function App() {
     tariffStructure === 'single'
       ? 'Standard / Regular'
       : activePeriod === 'offpeak'
-      ? 'Off-Peak'
-      : 'Peak';
+      ? 'Off-Peak / Night'
+      : 'Peak / Day';
 
   const switchActiveRate = getRateForConfig(
     switchStructure,
@@ -185,6 +198,7 @@ export default function App() {
     setDraftOffPeak(offPeakRate.toString());
     setDraftSingle(singleRate.toString());
     setDraftPeriod(tariffStructure === 'single' ? 'single' : activePeriod === 'single' ? 'peak' : activePeriod);
+    setDetectedRates([]);
     setOcrFeedback(null);
     setShowTariffModal(true);
   };
@@ -201,111 +215,124 @@ export default function App() {
     setShowTariffModal(false);
   };
 
-  // Direct Camera / Gallery Scan (No Crop Step)
-  const triggerScanSource = (target: 'tariff' | 'wattage', source: 'camera' | 'gallery') => {
-    if (!isPremium) {
-      setShowPaywall(true);
-      return;
-    }
-    setOcrTarget(target);
-    setOcrFeedback(null);
-    if (source === 'camera') {
-      cameraInputRef.current?.click();
-    } else {
-      galleryInputRef.current?.click();
-    }
-  };
+  // Upscale image locally on canvas for sharper OCR on small bill text
+  const prepareImageForOcr = (file: File): Promise<HTMLCanvasElement> =>
+    new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        const targetWidth = Math.max(img.width, 1800);
+        const scale = Math.min(2.5, targetWidth / Math.max(1, img.width));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return reject(new Error('Canvas unsupported'));
+        ctx.filter = 'contrast(1.25) brightness(1.05)';
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error('Image load error'));
+      };
+      img.src = url;
+    });
 
-  // Line-aware OCR extractor that ignores p/day standing charges & handles Peak vs Off-Peak
+  // Smart local parser covering Peak/Day, Off-Peak/Night/Saving, and Single-Rate bills
   const parseTariffFromOcr = (fullText: string) => {
     const lines = fullText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-    let foundPeak: number | null = null;
-    let foundOffPeak: number | null = null;
-    const generalRates: number[] = [];
+    const candidates: CandidateRate[] = [];
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       const lower = line.toLowerCase();
-      // Skip standing charges (p/day or £/day) and long IDs/postcodes
-      if (lower.includes('/day') || lower.includes('standing')) continue;
 
-      const rateMatches = [...line.matchAll(/\b(\d{1,2}\.\d{1,3})\s*(?:p|pence|c|cents|\/kwh)?\b/gi)]
-        .map(m => parseFloat(m[1]))
-        .filter(n => n > 1 && n < 120);
+      // Skip daily standing charges, totals, IDs, and meter readings
+      if (IGNORE_LINE_KEYWORDS.some(kw => lower.includes(kw))) continue;
 
-      if (rateMatches.length === 0) continue;
+      const nearbyText = `${lines[i - 1] || ''} ${line} ${lines[i + 1] || ''}`.toLowerCase();
 
-      const context = `${lines[i - 1] || ''} ${line} ${lines[i + 1] || ''}`.toLowerCase();
-      if (context.includes('off-peak') || context.includes('off peak') || context.includes('saving') || context.includes('night')) {
-        if (foundOffPeak === null) foundOffPeak = rateMatches[0];
-      } else if (context.includes('peak')) {
-        if (foundPeak === null) foundPeak = rateMatches[0];
+      // Look for numbers with explicit p / pence / c / cents / kWh markers, or decimals on rate-like lines
+      const explicitMatches = [...line.matchAll(/(\d{1,2}\.\d{1,4})\s*(?:p\b|pence|c\b|cents|\/kwh|kwh)/gi)];
+      const fallbackDecimalMatches =
+        explicitMatches.length === 0 && (lower.includes('rate') || lower.includes('unit') || lower.includes('charge'))
+          ? [...line.matchAll(/\b(\d{1,2}\.\d{1,4})\b/g)]
+          : [];
+
+      const rawMatches = [...explicitMatches, ...fallbackDecimalMatches];
+
+      for (const m of rawMatches) {
+        const val = parseFloat(m[1]);
+        if (isNaN(val) || val < 1.5 || val > 95) continue;
+
+        let hint: 'peak' | 'offpeak' | 'unknown' = 'unknown';
+        if (OFFPEAK_KEYWORDS.some(kw => nearbyText.includes(kw))) {
+          hint = 'offpeak';
+        } else if (PEAK_KEYWORDS.some(kw => nearbyText.includes(kw))) {
+          hint = 'peak';
+        }
+
+        if (!candidates.some(c => Math.abs(c.value - val) < 0.001 && c.hint === hint)) {
+          candidates.push({
+            value: val,
+            hint,
+            rawSnippet: line.slice(0, 36),
+          });
+        }
       }
-
-      for (const r of rateMatches) {
-        if (!generalRates.includes(r)) generalRates.push(r);
-      }
     }
 
-    if (foundPeak !== null && foundOffPeak !== null) {
-      setDraftStructure('dual');
-      setDraftPeak(foundPeak.toString());
-      setDraftOffPeak(foundOffPeak.toString());
+    setDetectedRates(candidates);
+
+    const uniqueValues = [...new Set(candidates.map(c => c.value))];
+
+    if (uniqueValues.length === 0) {
       setOcrFeedback({
-        type: 'ok',
-        msg: `Detected Dual Tariff — Peak: ${foundPeak}p, Off-Peak: ${foundOffPeak}p. Please verify before saving.`,
+        type: 'err',
+        msg: 'No clear unit rate (p/kWh) found. Enter your tariff manually below.',
       });
       return;
     }
 
-    if (foundPeak !== null) {
-      setDraftPeak(foundPeak.toString());
+    // Single-rate tariff detected
+    if (uniqueValues.length === 1) {
+      const onlyVal = uniqueValues[0];
+      setDraftStructure('single');
+      setDraftPeriod('single');
+      setDraftSingle(onlyVal.toString());
       setOcrFeedback({
         type: 'ok',
-        msg: `Detected Peak rate: ${foundPeak}p. Check Off-Peak manually if needed.`,
+        msg: `Single rate detected (${onlyVal}p/kWh). Verify before saving.`,
       });
       return;
     }
 
-    if (foundOffPeak !== null) {
-      setDraftOffPeak(foundOffPeak.toString());
-      setOcrFeedback({
-        type: 'ok',
-        msg: `Detected Off-Peak rate: ${foundOffPeak}p. Check Peak manually if needed.`,
-      });
-      return;
-    }
+    // Dual / Two-rate tariff detected (Peak/Day vs Off-Peak/Night/Saving)
+    const peakCandidate =
+      candidates.find(c => c.hint === 'peak') ||
+      [...candidates].sort((a, b) => b.value - a.value)[0];
 
-    if (generalRates.length >= 2) {
-      const sorted = [...generalRates].sort((a, b) => b - a);
-      setDraftStructure('dual');
-      setDraftPeak(sorted[0].toString());
-      setDraftOffPeak(sorted[sorted.length - 1].toString());
-      setOcrFeedback({
-        type: 'ok',
-        msg: `Found rates ${sorted[0]}p and ${sorted[sorted.length - 1]}p. Confirm which is Peak / Off-Peak.`,
-      });
-      return;
-    }
+    const offPeakCandidate =
+      candidates.find(c => c.hint === 'offpeak' && c.value !== peakCandidate.value) ||
+      [...candidates]
+        .filter(c => c.value !== peakCandidate.value)
+        .sort((a, b) => a.value - b.value)[0];
 
-    if (generalRates.length === 1) {
-      if (draftStructure === 'single') {
-        setDraftSingle(generalRates[0].toString());
-      } else if (draftPeriod === 'offpeak') {
-        setDraftOffPeak(generalRates[0].toString());
-      } else {
-        setDraftPeak(generalRates[0].toString());
-      }
-      setOcrFeedback({
-        type: 'ok',
-        msg: `Found rate ${generalRates[0]}p. Please verify before saving.`,
-      });
-      return;
+    const highVal = Math.max(peakCandidate.value, offPeakCandidate?.value ?? peakCandidate.value);
+    const lowVal = Math.min(peakCandidate.value, offPeakCandidate?.value ?? peakCandidate.value);
+
+    setDraftStructure('dual');
+    if (draftPeriod === 'single') setDraftPeriod('peak');
+    setDraftPeak(highVal.toString());
+    if (offPeakCandidate) {
+      setDraftOffPeak(lowVal.toString());
     }
 
     setOcrFeedback({
-      type: 'err',
-      msg: 'Could not read unit rate clearly. Enter your tariff manually below.',
+      type: 'ok',
+      msg: `Two rates found: High/Peak ${highVal}p & Low/Off-Peak ${lowVal}p. Tap any chip below if you want to swap.`,
     });
   };
 
@@ -334,17 +361,32 @@ export default function App() {
     }
   };
 
+  const triggerScanSource = (target: 'tariff' | 'wattage', source: 'camera' | 'gallery') => {
+    if (!isPremium) {
+      setShowPaywall(true);
+      return;
+    }
+    setOcrTarget(target);
+    setOcrFeedback(null);
+    if (source === 'camera') {
+      cameraInputRef.current?.click();
+    } else {
+      galleryInputRef.current?.click();
+    }
+  };
+
   const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !ocrTarget) return;
 
     setIsScanning(true);
-    setScanStatus('Starting local scanner...');
+    setScanStatus('Enhancing image locally...');
     setOcrFeedback(null);
 
     try {
-      const result = await Tesseract.recognize(file, 'eng', {
+      const preparedCanvas = await prepareImageForOcr(file);
+      const result = await Tesseract.recognize(preparedCanvas, 'eng', {
         logger: m => {
           if (m.status === 'recognizing text') {
             setScanStatus(`Scanning locally (${Math.round(m.progress * 100)}%)...`);
@@ -368,7 +410,6 @@ export default function App() {
     }
   };
 
-  // Payment Placeholder
   const handlePurchasePremium = () => {
     setIsPremium(true);
     setShowPaywall(false);
@@ -396,7 +437,6 @@ export default function App() {
 
   return (
     <div className={`min-h-screen pb-24 transition-colors ${themeBg}`}>
-      {/* Direct Camera Capture & Image/Screenshot Picker (No Cropper) */}
       <input
         ref={cameraInputRef}
         type="file"
@@ -453,7 +493,7 @@ export default function App() {
       <main className="mx-auto max-w-md space-y-4 p-4">
         {activeTab === 'calc' ? (
           <>
-            {/* Tariff Card — Clean Dual-Rate (Peak / Off-Peak) or Single-Rate */}
+            {/* Tariff Card */}
             <section className={`rounded-2xl border p-4 ${cardBg}`}>
               <div className="flex items-center justify-between">
                 <div>
@@ -485,7 +525,7 @@ export default function App() {
                         activePeriod === 'peak' ? 'bg-amber-500 text-slate-950' : 'bg-slate-500/10 text-slate-400'
                       }`}
                     >
-                      <span>Peak</span>
+                      <span>Peak / Day</span>
                       <span className="text-xs font-extrabold">{peakRate.toFixed(2)}p</span>
                     </button>
 
@@ -495,7 +535,7 @@ export default function App() {
                         activePeriod === 'offpeak' ? 'bg-sky-500 text-white' : 'bg-slate-500/10 text-slate-400'
                       }`}
                     >
-                      <span>Off-Peak</span>
+                      <span>Off-Peak / Night</span>
                       <span className="text-xs font-extrabold">{offPeakRate.toFixed(2)}p</span>
                     </button>
                   </div>
@@ -570,7 +610,6 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Hourly Rate Highlight */}
                 <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/20 p-3.5 flex items-center justify-between">
                   <span className="text-sm font-medium">Running Cost Per Hour</span>
                   <span className="text-2xl font-extrabold text-emerald-500">
@@ -578,7 +617,6 @@ export default function App() {
                   </span>
                 </div>
 
-                {/* Manual Time Input (Hours & Minutes) */}
                 <div>
                   <label className="mb-2 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
                     <Clock className="h-3.5 w-3.5" /> Enter Daily Run Time Manually
@@ -613,7 +651,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Cost Projections Grid */}
                 {(() => {
                   const session = calcSessionAtRate(selectedApp, activeRate);
                   const weekly = session * 7;
@@ -621,7 +658,6 @@ export default function App() {
                   const budgetPct = Math.min(100, Math.round((weekly / Math.max(1, weeklyBudget)) * 100));
 
                   const newSession = calcSessionAtRate(selectedApp, switchActiveRate);
-                  const newWeekly = newSession * 7;
                   const newMonthly = newSession * 30;
                   const monthlyDiff = newMonthly - monthly;
 
@@ -657,7 +693,7 @@ export default function App() {
                         </div>
                       </div>
 
-                      {/* Paid Add-On: Tariff Switch Comparison for Same Device */}
+                      {/* Paid Add-On: Tariff Switch Comparison */}
                       <div className="border-t border-slate-500/15 pt-3">
                         <button
                           type="button"
@@ -716,7 +752,7 @@ export default function App() {
                             {switchStructure === 'dual' ? (
                               <div className="grid grid-cols-2 gap-2">
                                 <div>
-                                  <label className="text-[11px] text-amber-500">New Peak ({subUnit})</label>
+                                  <label className="text-[11px] text-amber-500">New Peak / Day ({subUnit})</label>
                                   <input
                                     type="number"
                                     step="0.01"
@@ -726,7 +762,7 @@ export default function App() {
                                   />
                                 </div>
                                 <div>
-                                  <label className="text-[11px] text-sky-400">New Off-Peak ({subUnit})</label>
+                                  <label className="text-[11px] text-sky-400">New Off-Peak / Night ({subUnit})</label>
                                   <input
                                     type="number"
                                     step="0.01"
@@ -743,7 +779,7 @@ export default function App() {
                                       switchPeriod === 'peak' ? 'bg-amber-500 text-slate-950' : 'bg-slate-700 text-slate-300'
                                     }`}
                                   >
-                                    Compare Peak ({switchPeakRate}p)
+                                    Peak ({switchPeakRate}p)
                                   </button>
                                   <button
                                     type="button"
@@ -752,7 +788,7 @@ export default function App() {
                                       switchPeriod === 'offpeak' ? 'bg-sky-500 text-white' : 'bg-slate-700 text-slate-300'
                                     }`}
                                   >
-                                    Compare Off-Peak ({switchOffPeakRate}p)
+                                    Off-Peak ({switchOffPeakRate}p)
                                   </button>
                                 </div>
                               </div>
@@ -830,7 +866,7 @@ export default function App() {
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="text-[11px] text-amber-500">Peak Rate ({subUnit})</label>
+                  <label className="text-[11px] text-amber-500">Peak / Day ({subUnit})</label>
                   <input
                     type="number"
                     step="0.01"
@@ -840,7 +876,7 @@ export default function App() {
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] text-sky-400">Off-Peak Rate ({subUnit})</label>
+                  <label className="text-[11px] text-sky-400">Off-Peak / Night ({subUnit})</label>
                   <input
                     type="number"
                     step="0.01"
@@ -910,10 +946,10 @@ export default function App() {
         </div>
       </nav>
 
-      {/* MODAL: Edit Dual-Rate (Peak / Off-Peak) or Single-Rate Tariff (No Cropper) */}
+      {/* MODAL: Edit Dual-Rate or Single-Rate Tariff + Detected Chips */}
       {showTariffModal && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4">
-          <div className={`w-full max-w-sm rounded-2xl border p-5 space-y-4 ${cardBg}`}>
+          <div className={`max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-2xl border p-5 space-y-4 ${cardBg}`}>
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold">Electricity Tariff ({subUnit})</h3>
               <button onClick={() => setShowTariffModal(false)}><X className="h-5 w-5 text-slate-400" /></button>
@@ -949,7 +985,48 @@ export default function App() {
               </p>
             )}
 
-            {/* Dual-Rate vs Single-Rate Selector */}
+            {/* Tap-to-Assign Chips When Multiple Rates Are Detected */}
+            {detectedRates.length > 0 && (
+              <div className="rounded-xl border border-slate-500/20 p-2.5 space-y-2">
+                <span className="block text-[11px] font-semibold text-slate-400">
+                  Detected candidates (tap to set):
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {detectedRates.map((item, idx) => (
+                    <div key={idx} className="flex items-center gap-1 rounded-lg bg-slate-500/10 px-2 py-1 text-[11px]">
+                      <span className="font-extrabold">{item.value}p</span>
+                      {draftStructure === 'dual' ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setDraftPeak(item.value.toString())}
+                            className="rounded bg-amber-500/20 px-1.5 py-0.5 font-bold text-amber-400"
+                          >
+                            Peak
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDraftOffPeak(item.value.toString())}
+                            className="rounded bg-sky-500/20 px-1.5 py-0.5 font-bold text-sky-400"
+                          >
+                            Off-Peak
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setDraftSingle(item.value.toString())}
+                          className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-bold text-emerald-400"
+                        >
+                          Single
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div>
               <span className="text-xs text-slate-400">Tariff Type:</span>
               <div className="mt-1.5 grid grid-cols-2 gap-2 text-xs">
@@ -983,20 +1060,20 @@ export default function App() {
             {draftStructure === 'dual' ? (
               <div className="space-y-2.5">
                 <div>
-                  <label className="text-xs font-semibold text-amber-500">Peak Rate ({subUnit})</label>
+                  <label className="text-xs font-semibold text-amber-500">Peak / Day Rate ({subUnit})</label>
                   <input
                     type="number"
-                    step="0.01"
+                    step="0.001"
                     value={draftPeak}
                     onChange={e => setDraftPeak(e.target.value)}
                     className={`mt-1 w-full rounded-xl border px-3.5 py-2 text-sm font-bold ${inputBg}`}
                   />
                 </div>
                 <div>
-                  <label className="text-xs font-semibold text-sky-400">Off-Peak Rate ({subUnit})</label>
+                  <label className="text-xs font-semibold text-sky-400">Off-Peak / Night Rate ({subUnit})</label>
                   <input
                     type="number"
-                    step="0.01"
+                    step="0.001"
                     value={draftOffPeak}
                     onChange={e => setDraftOffPeak(e.target.value)}
                     className={`mt-1 w-full rounded-xl border px-3.5 py-2 text-sm font-bold ${inputBg}`}
@@ -1012,7 +1089,7 @@ export default function App() {
                         draftPeriod === 'peak' ? 'bg-amber-500 text-slate-950' : inputBg
                       }`}
                     >
-                      Peak
+                      Peak / Day
                     </button>
                     <button
                       type="button"
@@ -1021,7 +1098,7 @@ export default function App() {
                         draftPeriod === 'offpeak' ? 'bg-sky-500 text-white' : inputBg
                       }`}
                     >
-                      Off-Peak
+                      Off-Peak / Night
                     </button>
                   </div>
                 </div>
@@ -1031,7 +1108,7 @@ export default function App() {
                 <label className="text-xs font-semibold text-emerald-500">Standard / Regular Rate ({subUnit})</label>
                 <input
                   type="number"
-                  step="0.01"
+                  step="0.001"
                   value={draftSingle}
                   onChange={e => setDraftSingle(e.target.value)}
                   className={`mt-1 w-full rounded-xl border px-3.5 py-2 text-sm font-bold ${inputBg}`}
@@ -1049,7 +1126,7 @@ export default function App() {
         </div>
       )}
 
-      {/* MODAL: Add Appliance (Direct Photo/Image Scan, No Cropper) */}
+      {/* MODAL: Add Appliance */}
       {showAddModal && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4">
           <form onSubmit={handleSaveAppliance} className={`w-full max-w-sm rounded-2xl border p-5 space-y-4 ${cardBg}`}>
