@@ -216,7 +216,6 @@ export default function App() {
     setShowTariffModal(false);
   };
 
-  // Drag & resize selection box
   const handlePointerDown = (e: React.PointerEvent, mode: Exclude<DragMode, null>) => {
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -272,7 +271,6 @@ export default function App() {
     dragOriginRef.current = null;
   };
 
-  // Build rotated, zoomed, cropped, high-contrast canvas for tiny wattage stickers
   const buildLabelCanvas = (
     src: string,
     box: CropBox,
@@ -282,7 +280,6 @@ export default function App() {
     new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => {
-        // 1. Rotate source image onto an upright canvas
         const rotCanvas = document.createElement('canvas');
         const sideways = deg === 90 || deg === 270;
         rotCanvas.width = sideways ? img.naturalHeight : img.naturalWidth;
@@ -293,7 +290,6 @@ export default function App() {
         rCtx.rotate((deg * Math.PI) / 180);
         rCtx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
 
-        // 2. Map stage coordinates (including object-contain + center zoom) to rotated image pixels
         const container = stageRef.current;
         const cw = container?.clientWidth || rotCanvas.width;
         const ch = container?.clientHeight || rotCanvas.height;
@@ -329,7 +325,6 @@ export default function App() {
         const sw = Math.max(20, ((clampedRight - clampedLeft) / Math.max(1, drawW)) * rotCanvas.width);
         const sh = Math.max(20, ((clampedBottom - clampedTop) / Math.max(1, drawH)) * rotCanvas.height);
 
-        // 3. Upscale small label crop to ~1600px wide with contrast boost for crisp OCR
         const scale = Math.min(4, Math.max(1.5, 1600 / Math.max(1, sw)));
         const outCanvas = document.createElement('canvas');
         outCanvas.width = Math.round(sw * scale);
@@ -364,14 +359,14 @@ export default function App() {
       setNewWattage(best.toString());
       setOcrFeedback({
         type: 'ok',
-        msg: `Detected ${best}W. Double-check the sticker before saving.`,
+        msg: `Read ${best}W (experimental scan). Verify against the sticker before saving.`,
       });
       return true;
     }
 
     setOcrFeedback({
       type: 'err',
-      msg: 'Could not read W / kW clearly—zoom in closer to the wattage or pick a preset below.',
+      msg: 'Could not read wattage clearly—pick a preset below or type the wattage manually.',
     });
     return false;
   };
@@ -439,7 +434,7 @@ export default function App() {
   const handlePurchasePremium = () => {
     setIsPremium(true);
     setShowPaywall(false);
-    alert('Premium Unlocked! Unlimited appliances, Label OCR Scanner, and Tariff Switch Comparison are active.');
+    alert('Premium Unlocked! Unlimited appliances, Tariff Switch Comparison, and Experimental Label Scan are active.');
   };
 
   const handleWipeAllData = () => {
@@ -933,7 +928,7 @@ export default function App() {
                 onClick={() => setLegalDoc('privacy')}
                 className="flex w-full items-center justify-between rounded-xl border border-slate-500/20 p-3 text-left text-sm"
               >
-                <span className="flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-emerald-500" /> Privacy Policy (On-Device OCR)</span>
+                <span className="flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-emerald-500" /> Privacy Policy (On-Device Storage)</span>
                 <span className="text-xs text-slate-400">Read</span>
               </button>
               <button
@@ -972,7 +967,7 @@ export default function App() {
         </div>
       </nav>
 
-      {/* MODAL: Manual Tariff Editor (Streamlined Dual-Rate or Single-Rate) */}
+      {/* MODAL: Manual Tariff Editor (Peak / Off-Peak or Single Rate) */}
       {showTariffModal && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4">
           <div className={`w-full max-w-sm rounded-2xl border p-5 space-y-4 ${cardBg}`}>
@@ -1080,7 +1075,7 @@ export default function App() {
         </div>
       )}
 
-      {/* MODAL: Add Appliance (Label Scanner + Common Wattage Presets) */}
+      {/* MODAL: Add Appliance (Presets + Manual + Experimental Label Scan) */}
       {showAddModal && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4">
           <form onSubmit={handleSaveAppliance} className={`max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-2xl border p-5 space-y-4 ${cardBg}`}>
@@ -1088,38 +1083,6 @@ export default function App() {
               <h3 className="text-base font-bold">Add Electronic Device</h3>
               <button type="button" onClick={() => setShowAddModal(false)}><X className="h-5 w-5 text-slate-400" /></button>
             </div>
-
-            <div className="space-y-1.5">
-              <span className="block text-[11px] font-semibold text-slate-400">
-                Scan Appliance Rating Sticker (W / kW):
-              </span>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={isScanning}
-                  onClick={() => triggerWattageScan('camera')}
-                  className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 py-2.5 text-xs font-bold text-emerald-500 disabled:opacity-50"
-                >
-                  <Camera className="h-4 w-4" /> Take Photo
-                  {!isPremium && <Crown className="h-3 w-3 text-amber-500" />}
-                </button>
-                <button
-                  type="button"
-                  disabled={isScanning}
-                  onClick={() => triggerWattageScan('gallery')}
-                  className="flex items-center justify-center gap-1.5 rounded-xl bg-sky-500/15 border border-sky-500/30 py-2.5 text-xs font-bold text-sky-400 disabled:opacity-50"
-                >
-                  <ImageIcon className="h-4 w-4" /> Pick Image
-                  {!isPremium && <Crown className="h-3 w-3 text-amber-500" />}
-                </button>
-              </div>
-            </div>
-
-            {ocrFeedback && (
-              <p className={`text-xs ${ocrFeedback.type === 'ok' ? 'text-emerald-400' : 'text-rose-400'}`}>
-                {ocrFeedback.msg}
-              </p>
-            )}
 
             <div>
               <label className="text-xs text-slate-400">Device Name</label>
@@ -1160,7 +1123,7 @@ export default function App() {
 
             {/* Quick-Tap Common Wattage Presets */}
             <div>
-              <span className="block text-[11px] text-slate-400 mb-1.5">Or tap a common wattage:</span>
+              <span className="block text-[11px] text-slate-400 mb-1.5">Quick wattage presets:</span>
               <div className="flex flex-wrap gap-1.5">
                 {WATTAGE_PRESETS.map(p => (
                   <button
@@ -1175,6 +1138,39 @@ export default function App() {
               </div>
             </div>
 
+            {/* Experimental Label Scanner */}
+            <div className="border-t border-slate-500/15 pt-3 space-y-1.5">
+              <span className="block text-[11px] font-semibold text-slate-400">
+                Experimental Label Scan (Beta — always verify result):
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={isScanning}
+                  onClick={() => triggerWattageScan('camera')}
+                  className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 py-2 text-xs font-bold text-emerald-500 disabled:opacity-50"
+                >
+                  <Camera className="h-4 w-4" /> Take Photo
+                  {!isPremium && <Crown className="h-3 w-3 text-amber-500" />}
+                </button>
+                <button
+                  type="button"
+                  disabled={isScanning}
+                  onClick={() => triggerWattageScan('gallery')}
+                  className="flex items-center justify-center gap-1.5 rounded-xl bg-sky-500/15 border border-sky-500/30 py-2 text-xs font-bold text-sky-400 disabled:opacity-50"
+                >
+                  <ImageIcon className="h-4 w-4" /> Pick Image
+                  {!isPremium && <Crown className="h-3 w-3 text-amber-500" />}
+                </button>
+              </div>
+            </div>
+
+            {ocrFeedback && (
+              <p className={`text-xs ${ocrFeedback.type === 'ok' ? 'text-emerald-400' : 'text-rose-400'}`}>
+                {ocrFeedback.msg}
+              </p>
+            )}
+
             <button type="submit" className="w-full rounded-xl bg-emerald-500 py-3 text-sm font-bold text-white">
               Save Device
             </button>
@@ -1182,13 +1178,13 @@ export default function App() {
         </div>
       )}
 
-      {/* MODAL: Zoom + Rotate + Draggable Box for Tiny Wattage Labels */}
+      {/* MODAL: Zoom + Rotate + Draggable Box for Experimental Label Scan */}
       {cropImageSrc && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4">
           <div className={`w-full max-w-sm rounded-2xl border p-4 space-y-3 ${cardBg}`}>
             <div className="flex items-center justify-between">
               <h3 className="flex items-center gap-1.5 text-sm font-bold">
-                <Crop className="h-4 w-4 text-emerald-500" /> Frame the W / kW Rating
+                <Crop className="h-4 w-4 text-emerald-500" /> Frame the W / kW Rating (Beta)
               </h3>
               <button
                 type="button"
@@ -1199,7 +1195,6 @@ export default function App() {
               </button>
             </div>
 
-            {/* Rotate & Zoom Controls for Tiny or Sideways Stickers */}
             <div className="flex items-center justify-between gap-2 text-xs">
               <button
                 type="button"
@@ -1282,7 +1277,7 @@ export default function App() {
             </div>
 
             <p className="text-[11px] text-slate-400">
-              Rotate upright, zoom in on tiny labels, and drag the green box around just the W or kW number. Stays 100% on your device.
+              Experimental local OCR: rotate upright, zoom in, and drag the green box around the W or kW value.
             </p>
 
             {isScanning && (
@@ -1362,16 +1357,16 @@ export default function App() {
               <button onClick={() => setShowPaywall(false)}><X className="h-5 w-5 text-slate-400" /></button>
             </div>
 
-            <h3 className="text-xl font-extrabold">Scan Appliance Labels, Track Unlimited Devices & Compare Switches</h3>
+            <h3 className="text-xl font-extrabold">Track Unlimited Devices & Compare Tariff Switches</h3>
             <p className="text-xs text-slate-400">
-              Free accounts include up to 3 manual devices. Upgrade once to unlock sticker scanning, unlimited devices, and tariff switch comparisons.
+              Free accounts include up to 3 manual devices. Upgrade once to unlock unlimited devices, tariff switch comparisons, and experimental label scan.
             </p>
 
             <ul className="space-y-2 text-xs">
-              <li className="flex items-center gap-2"><Check className="h-4 w-4 text-emerald-500" /> Take Photo or Pick Image Label Scanner</li>
               <li className="flex items-center gap-2"><Check className="h-4 w-4 text-emerald-500" /> Unlimited Saved Appliances</li>
               <li className="flex items-center gap-2"><Check className="h-4 w-4 text-emerald-500" /> Tariff Switch Cost Comparison per Device</li>
-              <li className="flex items-center gap-2"><Check className="h-4 w-4 text-emerald-500" /> 100% Private On-Device Processing</li>
+              <li className="flex items-center gap-2"><Check className="h-4 w-4 text-emerald-500" /> Experimental On-Device Label Scan (Beta)</li>
+              <li className="flex items-center gap-2"><Check className="h-4 w-4 text-emerald-500" /> 100% Private Local Storage</li>
             </ul>
 
             <button
@@ -1396,11 +1391,11 @@ export default function App() {
             </div>
             {legalDoc === 'privacy' ? (
               <p className="text-slate-400">
-                This app operates strictly on-device. All appliance wattages, tariffs, switch comparisons, and settings are stored locally in your browser/device storage. When you use the Pro label scanner, optical text recognition runs locally on your own processor—no photos or personal data are ever uploaded to external servers. You may erase all stored data at any time via Settings.
+                This app operates strictly on-device. All appliance wattages, tariffs, switch comparisons, and settings are stored locally in your browser/device storage. No photos or personal data are uploaded to external servers. You may erase all stored data at any time via Settings.
               </p>
             ) : (
               <p className="text-slate-400">
-                Cost calculations and tariff switch comparisons are mathematical estimates for personal budgeting only. Actual energy usage varies due to appliance thermostats, cycling, standing charges, and tariff changes. Always verify extracted OCR figures manually. Nothing excludes statutory consumer rights under UK or EU law.
+                Cost calculations and tariff switch comparisons are mathematical estimates for personal budgeting only. Actual energy usage varies due to appliance thermostats, cycling, standing charges, and tariff changes. Always verify values manually. Nothing excludes statutory consumer rights under UK or EU law.
               </p>
             )}
           </div>
