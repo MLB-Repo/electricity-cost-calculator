@@ -503,7 +503,8 @@ export default function App() {
   const handlePurchasePremium = () => {
     setIsPremium(true);
     setShowPaywall(false);
-    alert('Premium Unlocked! Unlimited appliances, Searchable Wattage Library, Tariff Switch Comparison, and Experimental Label Scan are active.');
+    trackEvent('pro_test_unlocked', { price_gbp: 0.99 });
+    alert('Pro Test Mode Active (£0.99 tier preview): Unlimited appliances, Searchable Wattage Library, Tariff Switch Comparison, and Beta Label Scan are unlocked for testing.');
   };
 
   const handleWipeAllData = () => {
@@ -1501,7 +1502,7 @@ export default function App() {
               onClick={handlePurchasePremium}
               className="w-full rounded-xl bg-amber-500 py-3.5 text-sm font-extrabold text-slate-950 hover:bg-amber-400"
             >
-              Unlock Forever — {sym}2.49 One-Time
+              Test Pro Unlock — {sym}0.99 One-Time
             </button>
           </div>
         </div>
@@ -1531,4 +1532,14 @@ export default function App() {
       )}
     </div>
   );
+  const trackEvent = (eventName: string, meta?: Record<string, string | number>) => {
+    // Optional free webhook / analytics call — keep payload strictly anonymous & non-PII
+    console.debug('[WattBudget Event]', eventName, meta ?? {});
+  };
+  // Encoded signature decoded only when your secret trigger is entered
+const revealAuthorMark = () => {
+  // Obfuscated char codes shifted by +3 (decodes to: "WattBudget Original Build • 2026-12")
+  const codes = [90, 100, 119, 119, 69, 120, 103, 106, 104, 119, 35, 82, 117, 108, 106, 108, 113, 100, 111, 35, 69, 120, 108, 111, 103, 35, 8253, 35, 53, 51, 53, 57, 48, 52, 53];
+  return codes.map((c) => String.fromCharCode(c - 3)).join('');
+};
 }
