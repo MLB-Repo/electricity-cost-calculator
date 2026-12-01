@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "Electricity Cost Calculator",
-  "short_name": "Cost Calc",
+  "name": "WattBudget",
+  "short_name": "WattBudget",
   "description": "On-device electricity running cost calculator for home appliances and dual-rate tariffs.",
   "start_url": "/",
   "scope": "/",
