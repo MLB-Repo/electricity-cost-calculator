@@ -1536,10 +1536,4 @@ export default function App() {
     // Optional free webhook / analytics call — keep payload strictly anonymous & non-PII
     console.debug('[WattBudget Event]', eventName, meta ?? {});
   };
-  // Encoded signature decoded only when your secret trigger is entered
-const revealAuthorMark = () => {
-  // Obfuscated char codes shifted by +3 (decodes to: "WattBudget Original Build • 2026-12")
-  const codes = [90, 100, 119, 119, 69, 120, 103, 106, 104, 119, 35, 82, 117, 108, 106, 108, 113, 100, 111, 35, 69, 120, 108, 111, 103, 35, 8253, 35, 53, 51, 53, 57, 48, 52, 53];
-  return codes.map((c) => String.fromCharCode(c - 3)).join('');
-};
 }
