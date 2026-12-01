@@ -35,7 +35,7 @@
   "screenshots": [
     {
       "src": "/screenshot-mobile.png",
-      "sizes": "1080x1920",
+      "sizes": "1028x2048",
       "type": "image/png",
       "form_factor": "narrow"
     }
