@@ -499,7 +499,27 @@ export default function App() {
       setScanStatus('');
     }
   };
-
+  const trackEvent = (eventName: string, meta?: Record<string, string | number>) => {
+    try {
+      const key = 'wattbudget_analytics_events';
+      const existing = JSON.parse(localStorage.getItem(key) || '[]');
+      existing.push({ event: eventName, ts: new Date().toISOString(), ...(meta ?? {}) });
+      localStorage.setItem(key, JSON.stringify(existing.slice(-100)));
+  
+      // Optional: replace with your free Google Apps Script / Formspree webhook URL to receive stats remotely
+      const webhookUrl = import.meta.env.VITE_ANALYTICS_WEBHOOK_URL;
+      if (webhookUrl) {
+        fetch(webhookUrl, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ event: eventName, ...(meta ?? {}) }),
+        }).catch(() => {});
+      }
+    } catch {
+      // Ignore storage/network errors so calculator UX is never blocked
+    }
+  };
   const handlePurchasePremium = () => {
     setIsPremium(true);
     setShowPaywall(false);
@@ -1531,9 +1551,7 @@ export default function App() {
         </div>
       )}
     </div>
-  );
-  const trackEvent = (eventName: string, meta?: Record<string, string | number>) => {
-    // Optional free webhook / analytics call — keep payload strictly anonymous & non-PII
-    console.debug('[WattBudget Event]', eventName, meta ?? {});
+    const trackEvent = (eventName: string, meta?: Record<string, string | number>) => {
+
   };
 }
