@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "app.vercel.electricity_cost_calculator_kappa.twa",
+        "sha256_cert_fingerprints": ["8A:35:76:0D:06:79:BC:68:88:AF:0F:4B:2F:8E:29:4D:97:4B:C5:9E:42:E8:2A:EA:FD:D1:24:3C:2B:7A:8F:55"]
+      }
+    }]
