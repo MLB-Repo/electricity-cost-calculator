@@ -20,10 +20,18 @@ interface AppliancePreset {
   watts: number;
 }
 
+interface AnalyticsEntry {
+  event: string;
+  ts: string;
+  [key: string]: string | number | undefined;
+}
+
 type TariffStructure = 'dual' | 'single';
 type ActivePeriod = 'peak' | 'offpeak' | 'single';
 type CropBox = { x: number; y: number; w: number; h: number };
 type DragMode = null | 'move' | 'nw' | 'ne' | 'sw' | 'se';
+
+const ANALYTICS_STORAGE_KEY = 'wattbudget_analytics_events';
 
 const DEFAULT_APPLIANCES: Appliance[] = [
   { id: '1', name: '2kW Fan Heater', wattage: 2000, hours: 2, minutes: 30 },
@@ -112,6 +120,14 @@ export default function App() {
     const saved = localStorage.getItem('wb_appliances');
     return saved ? JSON.parse(saved) : DEFAULT_APPLIANCES;
   });
+  const [eventsLog, setEventsLog] = useState<AnalyticsEntry[]>(() => {
+    try {
+      const raw = localStorage.getItem(ANALYTICS_STORAGE_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
 
   // UI & Modal States
   const [selectedId, setSelectedId] = useState<string>(appliances[0]?.id || '');
@@ -148,6 +164,39 @@ export default function App() {
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const dragOriginRef = useRef<{ clientX: number; clientY: number; box: CropBox } | null>(null);
+
+  const trackEvent = (eventName: string, meta?: Record<string, string | number>) => {
+    try {
+      const entry: AnalyticsEntry = {
+        event: eventName,
+        ts: new Date().toISOString(),
+        ...(meta ?? {}),
+      };
+      setEventsLog(prev => {
+        const next = [...prev, entry].slice(-200);
+        localStorage.setItem(ANALYTICS_STORAGE_KEY, JSON.stringify(next));
+        return next;
+      });
+
+      const webhookUrl = import.meta.env.VITE_ANALYTICS_WEBHOOK_URL;
+      if (webhookUrl) {
+        fetch(webhookUrl, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(entry),
+        }).catch(() => {});
+      }
+    } catch {
+      // Ignore storage/network errors so calculator UX is never blocked
+    }
+  };
+
+  // Track initial app load once
+  useEffect(() => {
+    trackEvent('app_opened', { currency });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Sync to localStorage
   useEffect(() => { localStorage.setItem('wb_dark', String(darkMode)); }, [darkMode]);
@@ -219,9 +268,14 @@ export default function App() {
     setAppliances(prev => prev.map(a => (a.id === id ? { ...a, [field]: num } : a)));
   };
 
+  const openPaywallModal = (source: string) => {
+    trackEvent('paywall_opened', { source, price_gbp: 0.99 });
+    setShowPaywall(true);
+  };
+
   const handleOpenAddModal = () => {
     if (!isPremium && appliances.length >= 3) {
-      setShowPaywall(true);
+      openPaywallModal('device_limit_reached');
       return;
     }
     setNewName('');
@@ -233,7 +287,7 @@ export default function App() {
 
   const handleSelectPreset = (preset: AppliancePreset) => {
     if (!isPremium) {
-      setShowPaywall(true);
+      openPaywallModal('preset_library');
       return;
     }
     setNewWattage(preset.watts.toString());
@@ -256,6 +310,7 @@ export default function App() {
     setAppliances(prev => [...prev, created]);
     setSelectedId(created.id);
     setShowAddModal(false);
+    trackEvent('appliance_added', { watts: w });
   };
 
   const handleDeleteAppliance = (id: string) => {
@@ -283,6 +338,7 @@ export default function App() {
     setTariffStructure(draftStructure);
     setActivePeriod(draftStructure === 'single' ? 'single' : draftPeriod === 'single' ? 'peak' : draftPeriod);
     setShowTariffModal(false);
+    trackEvent('tariff_updated', { structure: draftStructure });
   };
 
   const handlePointerDown = (e: React.PointerEvent, mode: Exclude<DragMode, null>) => {
@@ -442,7 +498,7 @@ export default function App() {
 
   const triggerWattageScan = (source: 'camera' | 'gallery') => {
     if (!isPremium) {
-      setShowPaywall(true);
+      openPaywallModal(`ocr_${source}`);
       return;
     }
     setOcrFeedback(null);
@@ -488,6 +544,7 @@ export default function App() {
       const matched = parseWattageFromOcr(result.data.text);
       if (matched) {
         setCropImageSrc(null);
+        trackEvent('ocr_scan_success');
       }
     } catch {
       setOcrFeedback({
@@ -499,32 +556,14 @@ export default function App() {
       setScanStatus('');
     }
   };
-  const trackEvent = (eventName: string, meta?: Record<string, string | number>) => {
-    try {
-      const key = 'wattbudget_analytics_events';
-      const existing = JSON.parse(localStorage.getItem(key) || '[]');
-      existing.push({ event: eventName, ts: new Date().toISOString(), ...(meta ?? {}) });
-      localStorage.setItem(key, JSON.stringify(existing.slice(-100)));
-  
-      // Optional: replace with your free Google Apps Script / Formspree webhook URL to receive stats remotely
-      const webhookUrl = import.meta.env.VITE_ANALYTICS_WEBHOOK_URL;
-      if (webhookUrl) {
-        fetch(webhookUrl, {
-          method: 'POST',
-          mode: 'no-cors',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ event: eventName, ...(meta ?? {}) }),
-        }).catch(() => {});
-      }
-    } catch {
-      // Ignore storage/network errors so calculator UX is never blocked
-    }
-  };
+
   const handlePurchasePremium = () => {
     setIsPremium(true);
     setShowPaywall(false);
-    trackEvent('pro_test_unlocked', { price_gbp: 0.99 });
-    alert('Pro Test Mode Active (£0.99 tier preview): Unlimited appliances, Searchable Wattage Library, Tariff Switch Comparison, and Beta Label Scan are unlocked for testing.');
+    trackEvent('pro_test_unlocked', { price_gbp: 0.99, currency });
+    alert(
+      `Pro Test Mode Active (${sym}0.99 tier preview): Unlimited appliances, Searchable Wattage Library, Tariff Switch Comparison, and Beta Label Scan are unlocked for testing.`
+    );
   };
 
   const handleWipeAllData = () => {
@@ -538,9 +577,14 @@ export default function App() {
       setActivePeriod('peak');
       setWeeklyBudget(25);
       setIsPremium(false);
+      setEventsLog([]);
       alert('All local data erased.');
     }
   };
+
+  const proInterestCount = eventsLog.filter(
+    e => e.event === 'paywall_opened' || e.event === 'pro_test_unlocked'
+  ).length;
 
   const themeBg = darkMode ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900';
   const cardBg = darkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200 shadow-sm';
@@ -572,7 +616,7 @@ export default function App() {
               <Zap className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="text-lg font-bold leading-tight">Electricity Cost Calculator</h1>
+              <h1 className="text-lg font-bold leading-tight">WattBudget</h1>
               <p className="text-xs text-slate-400">100% On-Device Energy Tracker</p>
             </div>
           </div>
@@ -580,10 +624,10 @@ export default function App() {
           <div className="flex items-center gap-2">
             {!isPremium ? (
               <button
-                onClick={() => setShowPaywall(true)}
+                onClick={() => openPaywallModal('header_badge')}
                 className="flex items-center gap-1 rounded-full bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-500 border border-amber-500/30"
               >
-                <Crown className="h-3.5 w-3.5" /> Go Pro
+                <Crown className="h-3.5 w-3.5" /> Pro {sym}0.99
               </button>
             ) : (
               <span className="flex items-center gap-1 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-500">
@@ -810,10 +854,14 @@ export default function App() {
                           type="button"
                           onClick={() => {
                             if (!isPremium) {
-                              setShowPaywall(true);
+                              openPaywallModal('tariff_switch');
                               return;
                             }
-                            setShowSwitchCompare(!showSwitchCompare);
+                            const nextState = !showSwitchCompare;
+                            setShowSwitchCompare(nextState);
+                            if (nextState) {
+                              trackEvent('switch_compare_opened', { appliance: selectedApp.name });
+                            }
                           }}
                           className="flex w-full items-center justify-between rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs font-bold text-amber-500"
                         >
@@ -1001,11 +1049,17 @@ export default function App() {
 
             <div className={`rounded-2xl border p-4 flex items-center justify-between ${cardBg}`}>
               <div>
-                <div className="text-sm font-bold">Developer Demo: Pro Mode</div>
-                <div className="text-xs text-slate-400">Toggle Free vs. Premium (£2.49) limits</div>
+                <div className="text-sm font-bold">Tester Preview: Pro Mode ({sym}0.99)</div>
+                <div className="text-xs text-slate-400">
+                  Toggle Free vs. {sym}0.99 Pro preview • {proInterestCount} Pro interest event(s) logged
+                </div>
               </div>
               <button
-                onClick={() => setIsPremium(!isPremium)}
+                onClick={() => {
+                  const next = !isPremium;
+                  setIsPremium(next);
+                  trackEvent(next ? 'pro_test_unlocked' : 'pro_test_disabled', { price_gbp: 0.99 });
+                }}
                 className={`rounded-full px-3.5 py-1.5 text-xs font-bold ${isPremium ? 'bg-emerald-500 text-white' : 'bg-slate-600 text-white'}`}
               >
                 {isPremium ? 'PRO Active' : 'Free Active'}
@@ -1220,7 +1274,7 @@ export default function App() {
                 {!isPremium && (
                   <button
                     type="button"
-                    onClick={() => setShowPaywall(true)}
+                    onClick={() => openPaywallModal('preset_badge')}
                     className="rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-extrabold text-slate-950"
                   >
                     Unlock PRO
@@ -1234,10 +1288,10 @@ export default function App() {
                   type="text"
                   placeholder={isPremium ? 'Search kettle, heater, TV, 2000...' : 'Upgrade to Pro to search & select presets'}
                   value={presetSearch}
-                  onFocus={() => { if (!isPremium) setShowPaywall(true); }}
+                  onFocus={() => { if (!isPremium) openPaywallModal('preset_search'); }}
                   onChange={e => {
                     if (!isPremium) {
-                      setShowPaywall(true);
+                      openPaywallModal('preset_search');
                       return;
                     }
                     setPresetSearch(e.target.value);
@@ -1494,7 +1548,7 @@ export default function App() {
         </div>
       )}
 
-      {/* MODAL: Premium Paywall (£2.49 One-Time) */}
+      {/* MODAL: Premium Paywall (£0.99 One-Time) */}
       {showPaywall && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
           <div className={`w-full max-w-sm rounded-2xl border p-6 space-y-4 ${cardBg}`}>
@@ -1507,7 +1561,7 @@ export default function App() {
 
             <h3 className="text-xl font-extrabold">Searchable Wattage Library, Unlimited Devices & Tariff Switches</h3>
             <p className="text-xs text-slate-400">
-              Free accounts include up to 3 manual devices. Upgrade once to unlock the searchable appliance library, unlimited devices, and tariff switch comparisons.
+              Free accounts include up to 3 manual devices. Upgrade once for {sym}0.99 to unlock the searchable appliance library, unlimited devices, and tariff switch comparisons.
             </p>
 
             <ul className="space-y-2 text-xs">
@@ -1551,7 +1605,5 @@ export default function App() {
         </div>
       )}
     </div>
-    const trackEvent = (eventName: string, meta?: Record<string, string | number>) => {
-
-  };
+  );
 }
